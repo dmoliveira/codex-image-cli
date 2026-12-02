@@ -43,7 +43,7 @@ use crate::{
         open_pinned_directory, open_pinned_lock_file, pinned_directory_matches, pinned_path_exists,
         rename_pinned_asset_file_with_policy,
     },
-    MODEL,
+    BATCH_MODEL, LEGACY_BATCH_MODEL,
 };
 
 pub const JOB_SCHEMA_VERSION: u8 = 7;
@@ -511,6 +511,7 @@ pub fn prepare_manifest(
             .collect::<Vec<_>>(),
         &generation,
         &custom_ids,
+        BATCH_MODEL,
     )?;
     let expected = BatchJob {
         schema_version: JOB_SCHEMA_VERSION,
@@ -519,7 +520,7 @@ pub fn prepare_manifest(
         state_path: job_file.to_string_lossy().into_owned(),
         state: JobState::Prepared,
         provider: generation.provider,
-        model: MODEL.to_owned(),
+        model: BATCH_MODEL.to_owned(),
         api_base_url: generation.api_base_url.clone(),
         output_dir: output_dir.to_string_lossy().into_owned(),
         output_names,
@@ -560,6 +561,7 @@ pub fn prepare_manifest(
                     .collect::<Vec<_>>(),
                 &generation,
                 &existing.custom_ids,
+                &existing.model,
             )?;
             let safe_state = match existing.state {
                 JobState::Prepared => prepared_job_matches(&existing, &expected, &job_file),
@@ -611,6 +613,15 @@ pub fn input_fingerprint(
     assets: &[ManifestAsset],
     custom_ids: &[String],
 ) -> Result<(String, u64), AppError> {
+    input_fingerprint_for_model(generation, assets, custom_ids, BATCH_MODEL)
+}
+
+pub fn input_fingerprint_for_model(
+    generation: &GenerateArgs,
+    assets: &[ManifestAsset],
+    custom_ids: &[String],
+    model: &str,
+) -> Result<(String, u64), AppError> {
     if assets.len() != custom_ids.len() {
         return Err(AppError::preflight(
             "run_state_invalid",
@@ -624,7 +635,7 @@ pub fn input_fingerprint(
             output_name: asset.output_name(generation.format),
         })
         .collect::<Vec<_>>();
-    let bytes = build_batch_input(&inputs, generation, custom_ids)?;
+    let bytes = build_batch_input(&inputs, generation, custom_ids, model)?;
     Ok((sha256(&bytes), bytes.len() as u64))
 }
 
@@ -679,12 +690,13 @@ fn submit_prepared(
     .map_err(|error| failure(error, "batch.submit", None))?;
     let mut base_context = BatchContext {
         operation: "batch.submit",
+        model: Some(BATCH_MODEL.to_owned()),
         image_count: generation.n,
         ..BatchContext::default()
     };
     base_context.cost_preview = Some(cost::preflight_preview(
         CostTransport::Batch,
-        MODEL,
+        BATCH_MODEL,
         generation.n,
         generation.quality.as_api_value(),
         &generation.size,
@@ -706,18 +718,19 @@ fn submit_prepared(
     let custom_ids = (0..generation.n)
         .map(|index| format!("{job_id}-{index:02}"))
         .collect::<Vec<_>>();
-    let mut input = build_batch_input(&assets, &generation, &custom_ids).map_err(|error| {
-        failure(
-            error,
-            "batch.submit",
-            Some(context_for_job(
-                &base_context,
-                &job_id,
-                None,
-                Some(&job_file),
-            )),
-        )
-    })?;
+    let mut input =
+        build_batch_input(&assets, &generation, &custom_ids, BATCH_MODEL).map_err(|error| {
+            failure(
+                error,
+                "batch.submit",
+                Some(context_for_job(
+                    &base_context,
+                    &job_id,
+                    None,
+                    Some(&job_file),
+                )),
+            )
+        })?;
     let mut job = BatchJob {
         schema_version: JOB_SCHEMA_VERSION,
         revision: 0,
@@ -725,7 +738,7 @@ fn submit_prepared(
         state_path: job_file.to_string_lossy().into_owned(),
         state: JobState::Prepared,
         provider: generation.provider,
-        model: MODEL.to_owned(),
+        model: BATCH_MODEL.to_owned(),
         api_base_url: generation.api_base_url.clone(),
         output_dir: output_dir.to_string_lossy().into_owned(),
         output_names,
@@ -822,19 +835,20 @@ fn submit_prepared(
                     )),
                 )
             })?;
-            let existing_input = build_batch_input(&assets, &generation, &existing.custom_ids)
-                .map_err(|error| {
-                    failure(
-                        error,
-                        "batch.submit",
-                        Some(context_for_job(
-                            &base_context,
-                            &existing.job_id,
-                            existing.batch_id.as_deref(),
-                            Some(&job_file),
-                        )),
-                    )
-                })?;
+            let existing_input =
+                build_batch_input(&assets, &generation, &existing.custom_ids, &existing.model)
+                    .map_err(|error| {
+                        failure(
+                            error,
+                            "batch.submit",
+                            Some(context_for_job(
+                                &base_context,
+                                &existing.job_id,
+                                existing.batch_id.as_deref(),
+                                Some(&job_file),
+                            )),
+                        )
+                    })?;
             let input_matches = existing_input.len() as u64 == existing.input_bytes
                 && sha256(&existing_input) == existing.input_sha256;
             if existing.state == JobState::InputUploaded {
@@ -2709,14 +2723,25 @@ fn build_batch_input(
     assets: &[BatchAssetInput],
     args: &GenerateArgs,
     custom_ids: &[String],
+    model: &str,
 ) -> Result<Vec<u8>, AppError> {
+    let model = match model {
+        BATCH_MODEL => BATCH_MODEL,
+        LEGACY_BATCH_MODEL => LEGACY_BATCH_MODEL,
+        _ => {
+            return Err(AppError::preflight(
+                "batch_model_unsupported",
+                "The persisted Batch model is not supported for safe input verification.",
+            ))
+        }
+    };
     let mut input = Vec::new();
     for (asset, custom_id) in assets.iter().zip(custom_ids) {
         let request = serde_json::json!({
             "custom_id": custom_id,
             "method": "POST",
             "url": "/v1/images/generations",
-            "body": ImageGenerationRequest::from_args_with_count(&asset.prompt, args, 1),
+            "body": ImageGenerationRequest::from_args_with_model(&asset.prompt, args, 1, model),
         });
         serde_json::to_writer(&mut input, &request).map_err(|_| {
             AppError::preflight(
@@ -3252,6 +3277,7 @@ fn context_for_input_job(
 fn context_from_job(operation: &'static str, path: &Path, job: &BatchJob) -> BatchContext {
     BatchContext {
         operation,
+        model: Some(job.model.clone()),
         job_file: Some(path.to_string_lossy().into_owned()),
         job_id: Some(job.job_id.clone()),
         batch_id: job.batch_id.clone(),
@@ -3294,6 +3320,7 @@ fn job_context(operation: &'static str, path: &Path) -> BatchContext {
     BatchContext {
         operation,
         job_file: Some(path.to_string_lossy().into_owned()),
+        model: Some(BATCH_MODEL.to_owned()),
         ..BatchContext::default()
     }
 }
@@ -3412,7 +3439,8 @@ fn validate_job(job: &BatchJob) -> Result<(), AppError> {
         return Err(invalid_job("The Batch job revision is exhausted."));
     }
     if job.provider != Provider::Api
-        || job.model != MODEL
+        || !crate::provider::supports_batch_job_model(&job.model)
+        || !crate::provider::supports_model_quality(&job.model, job.quality)
         || !(1..=crate::cli::MAX_BATCH_IMAGES).contains(&job.image_count)
     {
         return Err(invalid_job(
@@ -4202,7 +4230,7 @@ mod tests {
             state_path: "/tmp/job-test.json".to_owned(),
             state: JobState::Prepared,
             provider: Provider::Api,
-            model: MODEL.to_owned(),
+            model: BATCH_MODEL.to_owned(),
             api_base_url: "https://api.openai.com/v1".to_owned(),
             output_dir: "/tmp/images".to_owned(),
             output_names: vec!["one.png".to_owned()],
@@ -4300,7 +4328,7 @@ mod tests {
             state_path: "/tmp/job-test.json".to_owned(),
             state: JobState::Prepared,
             provider: Provider::Api,
-            model: MODEL.to_owned(),
+            model: BATCH_MODEL.to_owned(),
             api_base_url: "https://api.openai.com/v1".to_owned(),
             output_dir: "/tmp/images".to_owned(),
             output_names: vec!["one.png".to_owned()],
@@ -4365,7 +4393,7 @@ mod tests {
             "state_path": "/tmp/job-test.json",
             "state": "prepared",
             "provider": "api",
-            "model": MODEL,
+            "model": BATCH_MODEL,
             "api_base_url": "https://api.openai.com/v1",
             "output_dir": "/tmp/images",
             "output_names": ["one.png", "two.png"],

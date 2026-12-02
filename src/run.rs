@@ -34,10 +34,13 @@ use crate::{
     endpoint::Endpoint,
     manifest::{self, Manifest, ManifestAsset},
     report::{AppError, RunReport as GenerationReport, Status},
-    run_generate_with_preflight, MODEL,
+    run_generate_with_preflight, BATCH_MODEL, MODEL,
 };
 
 const RUN_STATE_SCHEMA_VERSION: u8 = 1;
+const RUN_PLAN_SCHEMA_VERSION: u8 = 2;
+const LEGACY_RUN_PLAN_SCHEMA_VERSION: u8 = 1;
+const RUN_REPORT_SCHEMA_VERSION: u8 = 2;
 const DIRECT_RUN_STATE_SCHEMA_VERSION: u8 = 2;
 const LEGACY_DIRECT_RUN_STATE_SCHEMA_VERSION: u8 = 1;
 const MAX_RUN_FILE_BYTES: usize = 64 * 1024 * 1024;
@@ -50,6 +53,7 @@ const MAX_BATCH_CONCURRENCY: usize = 4;
 pub struct RunReport {
     pub schema_version: u8,
     pub operation: &'static str,
+    pub model: &'static str,
     pub ok: bool,
     pub status: &'static str,
     pub exit_code: i32,
@@ -253,6 +257,31 @@ struct RunState {
 struct PlanPayload<'a> {
     schema_version: u8,
     operation: &'static str,
+    model: &'static str,
+    manifest_sha256: String,
+    output_dir: String,
+    format: OutputFormat,
+    size: &'a str,
+    quality: Quality,
+    confirm_high_quality: bool,
+    background: Background,
+    compression: Option<u8>,
+    moderation: Moderation,
+    overwrite: bool,
+    timeout_seconds: u64,
+    api_base_url: &'a str,
+    dangerous_origin: Option<&'a str>,
+    allow_insecure_localhost: bool,
+    parallelism: usize,
+    continue_on_error: bool,
+    max_active_batches: usize,
+    assets: Vec<PlanAsset<'a>>,
+}
+
+#[derive(Debug, Serialize)]
+struct LegacyPlanPayload<'a> {
+    schema_version: u8,
+    operation: &'static str,
     manifest_sha256: String,
     output_dir: String,
     format: OutputFormat,
@@ -287,7 +316,10 @@ struct ExecutionPlan {
     output_dir: PathBuf,
     output_names: Vec<String>,
     digest: String,
+    legacy_digest: String,
     operation: &'static str,
+    model: &'static str,
+    legacy_recovery_only: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -349,7 +381,6 @@ pub fn direct(args: &RunDirectArgs) -> Result<RunReport, AppError> {
     if args.dry_run {
         return Ok(plan_report(&plan, "run.direct"));
     }
-    validate_approval(args.approve_plan.as_deref(), &plan.digest)?;
     let run_file = args.run_file.as_deref().ok_or_else(|| {
         AppError::usage(
             "run_file_required",
@@ -364,8 +395,13 @@ pub fn direct(args: &RunDirectArgs) -> Result<RunReport, AppError> {
     }
     let store = RunStore::open(run_file)?;
     let _execution_lock = store.acquire_execution_lock()?;
+    let plan = plan_for_existing_digest(&plan, store.existing_plan_digest()?.as_deref());
+    validate_approval(args.approve_plan.as_deref(), &plan.digest)?;
     store.initialize(&plan)?;
     let state = store.snapshot()?;
+    if plan.legacy_recovery_only {
+        return Ok(report_from_state(&plan, &state, "run.direct"));
+    }
     preflight_outputs(&plan, &state, args.common.overwrite)?;
     if state.assets.iter().any(|asset| {
         matches!(
@@ -520,7 +556,6 @@ pub fn batch(args: &RunBatchArgs) -> Result<RunReport, AppError> {
         return Ok(plan_report(&plan, "run.batch"));
     }
     batch::ensure_billable_platform()?;
-    validate_approval(args.approve_plan.as_deref(), &plan.digest)?;
     let run_file = args.run_file.as_deref().ok_or_else(|| {
         AppError::usage(
             "run_file_required",
@@ -529,10 +564,11 @@ pub fn batch(args: &RunBatchArgs) -> Result<RunReport, AppError> {
     })?;
     let store = BatchStore::open(run_file)?;
     let _execution_lock = store.acquire_execution_lock()?;
+    let plan = plan_for_existing_digest(&plan, store.existing_plan_digest()?.as_deref());
+    validate_approval(args.approve_plan.as_deref(), &plan.digest)?;
     let shards = build_batch_shards(&plan, run_file, args.shard_size)?;
     store.initialize(&plan, &shards)?;
     let mut state = store.snapshot()?;
-    preflight_batch_outputs(&plan, &state, args.common.overwrite)?;
     if state.shards.iter().any(|shard| {
         matches!(
             shard.state,
@@ -554,6 +590,31 @@ pub fn batch(args: &RunBatchArgs) -> Result<RunReport, AppError> {
             return Ok(batch_report_from_state(&plan, &state));
         }
     }
+    if plan.legacy_recovery_only {
+        if args.wait {
+            let submitted = state
+                .shards
+                .iter()
+                .filter(|shard| matches!(shard.state, PersistedShardState::Submitted))
+                .map(|shard| shard.index)
+                .collect::<Vec<_>>();
+            for index in submitted {
+                if claim_batch_observation(&store, index)? {
+                    observe_batch_shard(
+                        &plan,
+                        &shards[index],
+                        &store,
+                        args.max_wait_seconds,
+                        args.poll_interval_seconds,
+                    )?;
+                }
+            }
+        } else {
+            refresh_submitted_batch_status(&plan, &shards, &store)?;
+        }
+        return Ok(batch_report_from_state(&plan, &store.snapshot()?));
+    }
+    preflight_batch_outputs(&plan, &state, args.common.overwrite)?;
     if args.wait {
         let submitted = state
             .shards
@@ -830,16 +891,22 @@ fn build_plan(
         .iter()
         .map(|asset| asset.output_name(common.format))
         .collect::<Vec<_>>();
+    let model = match execution.mode {
+        RunMode::Direct => MODEL,
+        RunMode::Batch => BATCH_MODEL,
+    };
+    let operation = match execution.mode {
+        RunMode::Direct => "run.direct",
+        RunMode::Batch => "run.batch",
+    };
     for asset in &manifest.assets {
         let generation = generation_args_for_plan(common, asset);
         generation.validate(&asset.prompt)?;
     }
     let payload = PlanPayload {
-        schema_version: RUN_STATE_SCHEMA_VERSION,
-        operation: match execution.mode {
-            RunMode::Direct => "run.direct",
-            RunMode::Batch => "run.batch",
-        },
+        schema_version: RUN_PLAN_SCHEMA_VERSION,
+        operation,
+        model,
         manifest_sha256: manifest.source_sha256.clone(),
         output_dir: output_dir.to_string_lossy().into_owned(),
         format: common.format,
@@ -875,16 +942,68 @@ fn build_plan(
         )
     })?;
     let digest = manifest::sha256(&bytes);
-    let operation = payload.operation;
     drop(payload);
+    let legacy_payload = LegacyPlanPayload {
+        schema_version: LEGACY_RUN_PLAN_SCHEMA_VERSION,
+        operation,
+        manifest_sha256: manifest.source_sha256.clone(),
+        output_dir: output_dir.to_string_lossy().into_owned(),
+        format: common.format,
+        size: &common.size,
+        quality: common.quality,
+        confirm_high_quality: common.confirm_high_quality,
+        background: common.background,
+        compression: common.compression,
+        moderation: common.moderation,
+        overwrite: common.overwrite,
+        timeout_seconds: common.timeout_seconds,
+        api_base_url: &common.api_base_url,
+        dangerous_origin: common.dangerously_allow_api_key_to.as_deref(),
+        allow_insecure_localhost: common.allow_insecure_localhost,
+        parallelism: execution.parallelism,
+        continue_on_error: execution.continue_on_error,
+        max_active_batches: execution.max_active_batches,
+        assets: manifest
+            .assets
+            .iter()
+            .zip(&output_names)
+            .map(|(asset, output)| PlanAsset {
+                id: &asset.id,
+                prompt: &asset.prompt,
+                output,
+            })
+            .collect(),
+    };
+    let legacy_bytes = serde_json::to_vec(&legacy_payload).map_err(|_| {
+        AppError::preflight(
+            "run_plan_unavailable",
+            "The historical run plan could not be serialized safely; no request was sent.",
+        )
+    })?;
+    let legacy_digest = manifest::sha256(&legacy_bytes);
     Ok(ExecutionPlan {
         manifest,
         common: common.clone(),
         output_dir,
         output_names,
         digest,
+        legacy_digest,
         operation,
+        model,
+        legacy_recovery_only: false,
     })
+}
+
+fn plan_for_existing_digest(plan: &ExecutionPlan, stored_digest: Option<&str>) -> ExecutionPlan {
+    if stored_digest == Some(plan.legacy_digest.as_str()) {
+        let mut legacy_plan = plan.clone();
+        legacy_plan.digest = legacy_plan.legacy_digest.clone();
+        legacy_plan.model = crate::LEGACY_BATCH_MODEL;
+        legacy_plan.legacy_recovery_only = true;
+        legacy_plan
+    } else {
+        plan.clone()
+    }
 }
 
 fn generation_args_for_plan(common: &RunCommonArgs, asset: &ManifestAsset) -> GenerateArgs {
@@ -976,8 +1095,9 @@ fn plan_report(plan: &ExecutionPlan, operation: &'static str) -> RunReport {
         })
         .collect::<Vec<_>>();
     RunReport {
-        schema_version: RUN_STATE_SCHEMA_VERSION,
+        schema_version: RUN_REPORT_SCHEMA_VERSION,
         operation,
+        model: plan.model,
         ok: true,
         status: "dry_run",
         exit_code: 0,
@@ -1073,17 +1193,26 @@ fn report_from_state(plan: &ExecutionPlan, state: &RunState, operation: &'static
     } else {
         0
     };
-    let next_action = match status {
-        "success" => None,
-        "outcome_unknown" => Some(
+    let next_action = match (status, plan.legacy_recovery_only) {
+        ("success", _) => None,
+        ("outcome_unknown", true) => Some(
+            "this legacy run is recovery-only; inspect the uncertain API activity and start a new approved run for any unstarted assets"
+                .to_owned(),
+        ),
+        ("outcome_unknown", false) => Some(
             "inspect dispatch-in-flight assets and reconcile their API activity; do not rerun them automatically"
                 .to_owned(),
         ),
-        _ => Some("correct definitive failures and resume only planned assets, or start a new run explicitly".to_owned()),
+        (_, true) => Some(
+            "this legacy run is recovery-only; start a new run with a newly approved plan for any unstarted assets"
+                .to_owned(),
+        ),
+        (_, false) => Some("correct definitive failures and resume only planned assets, or start a new run explicitly".to_owned()),
     };
     RunReport {
-        schema_version: RUN_STATE_SCHEMA_VERSION,
+        schema_version: RUN_REPORT_SCHEMA_VERSION,
         operation,
+        model: plan.model,
         ok: status == "success",
         status,
         exit_code,
@@ -1233,18 +1362,27 @@ fn batch_report_from_state(plan: &ExecutionPlan, state: &BatchRunState) -> RunRe
         "pending" => Status::BatchNotReady.exit_code(),
         _ => Status::BatchFailed.exit_code(),
     };
-    let next_action = match status {
-        "success" => None,
-        "outcome_unknown" => Some(
+    let next_action = match (status, plan.legacy_recovery_only) {
+        ("success", _) => None,
+        ("outcome_unknown", true) => Some(
+            "inspect submitting/outcome-unknown legacy child jobs and reconcile them before resuming; this run will not submit new Batch work"
+                .to_owned(),
+        ),
+        ("outcome_unknown", false) => Some(
             "inspect submitting/outcome-unknown child jobs and reconcile them before resuming; no duplicate Batch POST will be sent"
                 .to_owned(),
         ),
-        "pending" => Some("resume this run with --wait to observe and retrieve submitted child Batches".to_owned()),
-        _ => Some("inspect failed child jobs and resume only after correcting the run explicitly".to_owned()),
+        ("pending", _) => Some("resume this run with --wait to observe and retrieve submitted child Batches".to_owned()),
+        (_, true) => Some(
+            "this legacy run is recovery-only; start a new run with a newly approved plan for any unsubmitted assets"
+                .to_owned(),
+        ),
+        (_, false) => Some("inspect failed child jobs and resume only after correcting the run explicitly".to_owned()),
     };
     RunReport {
-        schema_version: RUN_STATE_SCHEMA_VERSION,
+        schema_version: RUN_REPORT_SCHEMA_VERSION,
         operation: "run.batch",
+        model: plan.model,
         ok: status == "success",
         status,
         exit_code,
@@ -1399,9 +1537,10 @@ fn validate_reconciled_child_job(
     })?;
     let generation = generation_args(plan, first_asset);
     let (expected_input_sha256, expected_input_bytes) =
-        batch::input_fingerprint(&generation, assets, &job.custom_ids)?;
+        batch::input_fingerprint_for_model(&generation, assets, &job.custom_ids, &job.model)?;
     let immutable_matches = job.provider == crate::cli::Provider::Api
-        && job.model == MODEL
+        && job.model == plan.model
+        && crate::provider::supports_batch_job_model(&job.model)
         && job.api_base_url == plan.common.api_base_url
         && job.output_dir == plan.output_dir.to_string_lossy()
         && job.output_names == expected_outputs
@@ -1422,6 +1561,14 @@ fn validate_reconciled_child_job(
         ));
     }
     Ok(())
+}
+
+fn validate_batch_child_for_plan(
+    plan: &ExecutionPlan,
+    shard: &BatchShardPlan,
+) -> Result<(), AppError> {
+    let job = batch::inspect_job(&shard.job_file)?;
+    validate_reconciled_child_job(plan, shard, &job)
 }
 
 fn reconciled_child_state(
@@ -1460,6 +1607,7 @@ fn observe_batch_shard(
     max_wait_seconds: u64,
     poll_interval_seconds: u64,
 ) -> Result<BatchObservationOutcome, AppError> {
+    validate_batch_child_for_plan(plan, shard)?;
     let retrieve = BatchRetrieveArgs {
         job: batch_job_args(plan, shard),
         wait: true,
@@ -1562,6 +1710,7 @@ fn refresh_submitted_batch_status(
                 "The Batch run shard index is outside the approved shard plan.",
             )
         })?;
+        validate_batch_child_for_plan(plan, shard)?;
         let args = batch_job_args(plan, shard);
         match batch::status(&args) {
             Ok(report) => {
@@ -1974,6 +2123,15 @@ impl RunStore {
             store.write_all_asset_state(&state)?;
             store.write_unlocked(&state)?;
             store.cache_run_file_fingerprint()
+        })
+    }
+
+    fn existing_plan_digest(&self) -> Result<Option<String>, AppError> {
+        self.with_lock(|store| {
+            if !store.state_file_exists()? {
+                return Ok(None);
+            }
+            Ok(Some(store.read_base_unlocked()?.plan_digest))
         })
     }
 
@@ -3104,6 +3262,15 @@ impl BatchStore {
         })
     }
 
+    fn existing_plan_digest(&self) -> Result<Option<String>, AppError> {
+        self.with_lock(|store| {
+            if !store.state_file_exists()? {
+                return Ok(None);
+            }
+            Ok(Some(store.read_unlocked()?.plan_digest))
+        })
+    }
+
     fn acquire_execution_lock(&self) -> Result<File, AppError> {
         let directory = self.with_parent_directory(|directory| {
             open_directory_for_lock(directory).map_err(|_| {
@@ -3875,7 +4042,7 @@ mod tests {
             state_path: "/tmp/batch-run.shard-00000.json".to_owned(),
             state,
             provider: crate::cli::Provider::Api,
-            model: MODEL.to_owned(),
+            model: BATCH_MODEL.to_owned(),
             api_base_url: "https://api.openai.com/v1".to_owned(),
             output_dir: "/tmp/images".to_owned(),
             output_names: vec!["asset-1.png".to_owned()],
@@ -3954,7 +4121,10 @@ mod tests {
                 "asset-3.png".to_owned(),
             ],
             digest: "1".repeat(64),
+            legacy_digest: "2".repeat(64),
             operation: "run.batch",
+            model: BATCH_MODEL,
+            legacy_recovery_only: false,
         };
         let state = BatchRunState {
             schema_version: RUN_STATE_SCHEMA_VERSION,
@@ -4081,7 +4251,10 @@ mod tests {
             output_dir: PathBuf::from("/tmp/images"),
             output_names: vec!["asset-1.png".to_owned()],
             digest: "1".repeat(64),
+            legacy_digest: "2".repeat(64),
             operation: "run.batch",
+            model: BATCH_MODEL,
+            legacy_recovery_only: false,
         };
         let shard = BatchShardPlan {
             index: 0,
@@ -4101,6 +4274,32 @@ mod tests {
         matching.input_sha256 = input_sha256;
         matching.input_bytes = input_bytes;
         assert!(validate_reconciled_child_job(&plan, &shard, &matching).is_ok());
+        let mut wrong_model = matching.clone();
+        wrong_model.model = crate::LEGACY_BATCH_MODEL.to_owned();
+        assert!(validate_reconciled_child_job(&plan, &shard, &wrong_model).is_err());
+
+        let legacy_plan = plan_for_existing_digest(&plan, Some(&plan.legacy_digest));
+        assert!(legacy_plan.legacy_recovery_only);
+        assert_eq!(legacy_plan.model, crate::LEGACY_BATCH_MODEL);
+        assert_eq!(legacy_plan.digest, plan.legacy_digest);
+        let fresh_plan = plan_for_existing_digest(&plan, None);
+        assert!(!fresh_plan.legacy_recovery_only);
+        assert_eq!(fresh_plan.model, plan.model);
+        assert!(validate_approval(Some(&plan.legacy_digest), &plan.digest).is_err());
+        let legacy_generation = generation_args(&legacy_plan, &legacy_plan.manifest.assets[0]);
+        let (legacy_sha256, legacy_bytes) = batch::input_fingerprint_for_model(
+            &legacy_generation,
+            &legacy_plan.manifest.assets,
+            &matching.custom_ids,
+            crate::LEGACY_BATCH_MODEL,
+        )
+        .unwrap();
+        let mut matching_legacy = matching.clone();
+        matching_legacy.model = crate::LEGACY_BATCH_MODEL.to_owned();
+        matching_legacy.input_sha256 = legacy_sha256;
+        matching_legacy.input_bytes = legacy_bytes;
+        assert!(validate_reconciled_child_job(&legacy_plan, &shard, &matching_legacy).is_ok());
+
         let mut prompt_mismatch = plan.clone();
         prompt_mismatch.manifest.assets[0].prompt = "different asset".to_owned();
         assert!(validate_reconciled_child_job(&prompt_mismatch, &shard, &matching).is_err());

@@ -328,6 +328,7 @@ pub struct ErrorInfo {
 #[derive(Debug, Clone, Default)]
 pub struct BatchContext {
     pub operation: &'static str,
+    pub model: Option<String>,
     pub job_file: Option<String>,
     pub job_id: Option<String>,
     pub batch_id: Option<String>,
@@ -387,7 +388,7 @@ pub struct BatchRequestCountsReport {
 pub struct BatchRequestInfo {
     pub attempted: bool,
     pub image_count: u8,
-    pub model: &'static str,
+    pub model: String,
     pub provider: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request_id: Option<String>,
@@ -445,7 +446,10 @@ impl BatchContext {
             request: BatchRequestInfo {
                 attempted: self.attempted,
                 image_count: self.image_count,
-                model: "gpt-image-2",
+                model: self
+                    .model
+                    .clone()
+                    .unwrap_or_else(|| crate::BATCH_MODEL.to_owned()),
                 provider: "api",
                 request_id: request_id.or_else(|| self.request_id.clone()),
             },

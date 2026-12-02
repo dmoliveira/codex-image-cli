@@ -539,16 +539,18 @@ fn run_ai_help(json: bool) -> i32 {
         run_batch_template: "codex-image run batch --manifest ./assets.jsonl --output-dir ./artifacts/design --run-file ./batch-run.json --approve-plan <sha256> --shard-size 8 --wait --json",
         request_file_template: "{\"schema_version\":1,\"prompt\":\"<prompt>\",\"provider\":\"api\",\"size\":\"1024x1024\",\"quality\":\"low\"}",
         capabilities: provider::capabilities(),
+        model_capabilities: provider::model_capabilities(),
         rules: vec![
             "The default provider is the direct Image API and reads OPENAI_API_KEY only from the environment; --provider codex explicitly selects the local subscription path.",
+            "Direct generation uses gpt-image-2.6-flare; Batch submissions use gpt-image-2.5-flare because GPT Image 2.6 does not support Batch.",
             "Use --dry-run --json to validate parameters, endpoint policy, and output targets without reading a key, writing the ledger, creating files, or using a network.",
             "Parse cost_preview from dry-run and generation/Batch reports; scope is output_only, total_cost_status is unknown, and unavailable never means zero.",
             "Create --output-dir explicitly; the CLI refuses missing or symlinked output directories.",
             "Use --name only for one image; use --prefix for deterministic multi-image names.",
-            "Low quality is the preferred default for cost-controlled runs; choose medium or high explicitly when the request needs it.",
+            "Low quality is the preferred default for cost-controlled runs; choose medium, high, xhigh, or max explicitly when the request needs it.",
             "The API provider defaults to a 1024x1024 PNG; choose --size auto or a larger size explicitly when needed.",
             "Never retry exit code 5, 6, or 7 automatically because a generation may have been billed.",
-            "Use --confirm-high-quality with --quality high after reviewing the approximate cost warning.",
+            "Use --confirm-high-quality with --quality high, xhigh, or max after reviewing the cost warning; newer models have token-based output costs and may not have a deterministic preflight estimate.",
             "Batch commands require --provider api; persist the returned job file and use batch status, retrieve, cancel, or recover.",
             "Use cost --period today|week|month|year|all for local UTC estimates; add --day-by-day and --per-request for detailed views.",
             "Cost reports never contact the API or read a key; inspect estimate_coverage and disjoint pending/unknown counts before treating a total as complete.",
@@ -592,6 +594,7 @@ struct AiHelp {
     run_batch_template: &'static str,
     request_file_template: &'static str,
     capabilities: Vec<provider::Capability>,
+    model_capabilities: Vec<provider::ModelCapability>,
     rules: Vec<&'static str>,
 }
 

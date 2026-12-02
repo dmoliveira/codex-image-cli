@@ -12,7 +12,7 @@ The manifest is an existing UTF-8 JSONL file. Blank lines are ignored. Each non-
 
 `id` and `prompt` are required. `name` is optional and defaults to `id`; it is an output stem, not a filename. IDs and stems use the same ASCII-safe grammar as `--name`. Unknown fields, empty manifests, duplicate IDs, duplicate output stems, oversized files, and oversized prompts are rejected before any API request.
 
-The parser is bounded to 50,000 assets and 64 MiB per manifest. The plan digest binds the ordered manifest contents, output directory, generation parameters, endpoint, execution mode, and worker/shard policy. Polling and wait duration are read-only operational controls and do not change the approved billable plan. It never appears with prompt contents in reports or run state.
+The parser is bounded to 50,000 assets and 64 MiB per manifest. Direct runs use `gpt-image-2.6-flare`; Batch runs use `gpt-image-2.5-flare`. The version-2 run report exposes the selected `model`, and the plan digest binds that model along with the ordered manifest contents, output directory, generation parameters, endpoint, execution mode, and worker/shard policy. Polling and wait duration are read-only operational controls and do not change the approved billable plan. The digest never appears with prompt contents in reports or run state.
 
 Run output directories must already exist, be regular non-symlink directories with no symlinked path components, and have valid UTF-8 paths.
 
