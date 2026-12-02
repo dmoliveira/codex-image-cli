@@ -58,6 +58,7 @@ report = json.loads(report_path.read_text(encoding="utf-8"))
 assert report["ok"] is True, report
 assert report["status"] == "success", report
 assert report["request"]["attempted"] is True, report
+assert report["request"]["model"] == "gpt-image-2.6-flare", report
 assert report["request"]["request_id"] == "local-e2e-request", report
 assert report["outputs"] == [str(image_path)], report
 assert image_path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")

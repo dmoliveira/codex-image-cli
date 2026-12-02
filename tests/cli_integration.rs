@@ -16,10 +16,87 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::ffi::OsStringExt;
 
+use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 const PNG_BASE64: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLxOQAAAABJRU5ErkJggg==";
+
+#[derive(Serialize)]
+struct LegacyRunPlanPayload<'a> {
+    schema_version: u8,
+    operation: &'a str,
+    manifest_sha256: &'a str,
+    output_dir: &'a str,
+    format: &'a str,
+    size: &'a str,
+    quality: &'a str,
+    confirm_high_quality: bool,
+    background: &'a str,
+    compression: Option<u8>,
+    moderation: &'a str,
+    overwrite: bool,
+    timeout_seconds: u64,
+    api_base_url: &'a str,
+    dangerous_origin: Option<&'a str>,
+    allow_insecure_localhost: bool,
+    parallelism: usize,
+    continue_on_error: bool,
+    max_active_batches: usize,
+    assets: Vec<LegacyRunPlanAsset<'a>>,
+}
+
+#[derive(Serialize)]
+struct LegacyRunPlanAsset<'a> {
+    id: &'a str,
+    prompt: &'a str,
+    output: &'a str,
+}
+
+fn legacy_run_plan_digest(
+    operation: &str,
+    manifest_bytes: &[u8],
+    output_dir: &Path,
+    api_base_url: &str,
+    asset_id: &str,
+    prompt: &str,
+    parallelism: usize,
+) -> String {
+    let manifest_sha256 = format!("{:x}", Sha256::digest(manifest_bytes));
+    let output_dir = output_dir.to_str().unwrap();
+    let output = format!("{asset_id}.png");
+    let payload = LegacyRunPlanPayload {
+        schema_version: 1,
+        operation,
+        manifest_sha256: &manifest_sha256,
+        output_dir,
+        format: "png",
+        size: "1024x1024",
+        quality: "low",
+        confirm_high_quality: false,
+        background: "auto",
+        compression: None,
+        moderation: "auto",
+        overwrite: false,
+        timeout_seconds: 180,
+        api_base_url,
+        dangerous_origin: None,
+        allow_insecure_localhost: true,
+        parallelism,
+        continue_on_error: false,
+        max_active_batches: 1,
+        assets: vec![LegacyRunPlanAsset {
+            id: asset_id,
+            prompt,
+            output: &output,
+        }],
+    };
+    format!(
+        "{:x}",
+        Sha256::digest(serde_json::to_vec(&payload).unwrap())
+    )
+}
 
 #[derive(Debug)]
 struct RecordedRequest {
@@ -458,6 +535,38 @@ fn read_raw_request(stream: &mut TcpStream) -> RawHttpRequest {
         path: parts.next().unwrap_or_default().to_owned(),
         body: data[header_end..header_end + content_length].to_vec(),
     }
+}
+
+fn spawn_request_probe() -> (String, JoinHandle<Vec<RawHttpRequest>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let handle = thread::spawn(move || {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut requests = Vec::new();
+        while Instant::now() < deadline && requests.is_empty() {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    requests.push(read_raw_request(&mut stream));
+                    let body =
+                        r#"{"error":{"message":"unexpected request in legacy recovery test"}}"#;
+                    let response = format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    stream.write_all(response.as_bytes()).unwrap();
+                    stream.flush().unwrap();
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("request probe failed: {error}"),
+            }
+        }
+        requests
+    });
+    (format!("http://{address}/v1"), handle)
 }
 
 fn custom_ids_from_multipart(body: &[u8]) -> Vec<String> {
@@ -982,7 +1091,7 @@ fn request_file_resolves_structured_generation_parameters() {
     assert!(output.status.success(), "{output:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["request"]["provider"], "api");
-    assert_eq!(report["request"]["model"], "gpt-image-2");
+    assert_eq!(report["request"]["model"], "gpt-image-2.6-flare");
 }
 
 #[test]
@@ -1088,7 +1197,7 @@ fn generate_writes_a_valid_png_from_a_loopback_mock() {
     let request = server.join().unwrap();
     assert!(request.path_is_correct);
     assert!(request.authorization_was_present);
-    assert_eq!(request.request_json["model"], "gpt-image-2");
+    assert_eq!(request.request_json["model"], "gpt-image-2.6-flare");
     assert_eq!(request.request_json["n"], 1);
     assert_eq!(request.request_json["size"], "1024x1024");
     assert_eq!(request.request_json["quality"], "low");
@@ -1213,19 +1322,14 @@ fn canonical_dry_run_includes_non_binding_output_cost_preview() {
     assert!(output.status.success(), "{output:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["status"], "dry_run");
-    assert_eq!(report["cost_preview"]["status"], "estimated");
+    assert_eq!(report["cost_preview"]["status"], "unavailable");
     assert_eq!(report["cost_preview"]["scope"], "output_only");
     assert_eq!(report["cost_preview"]["total_cost_status"], "unknown");
     assert_eq!(report["cost_preview"]["transport"], "live");
     assert_eq!(report["cost_preview"]["image_count"], 2);
     assert_eq!(
-        report["cost_preview"]["estimated_output_nano_usd"],
-        12_000_000
-    );
-    assert_eq!(report["cost_preview"]["estimated_output_usd"], "$0.012000");
-    assert_eq!(
-        report["cost_preview"]["basis"],
-        "official_per_image_output_price_table"
+        report["cost_preview"]["reason"],
+        "model_output_token_estimate_unavailable"
     );
     assert!(!directory.path().join("estimate-01.png").exists());
 
@@ -1248,7 +1352,8 @@ fn canonical_dry_run_includes_non_binding_output_cost_preview() {
         .output()
         .unwrap();
     assert!(text.status.success(), "{text:?}");
-    assert!(String::from_utf8_lossy(&text.stdout).contains("known output-only estimate: $0.006000"));
+    assert!(String::from_utf8_lossy(&text.stdout)
+        .contains("output-only estimate unavailable (model_output_token_estimate_unavailable)"));
 }
 
 #[test]
@@ -1334,7 +1439,7 @@ fn batch_dry_run_rejects_output_collision_without_creating_a_job() {
 }
 
 #[test]
-fn high_quality_dry_run_shows_preview_without_billable_confirmation() {
+fn high_quality_dry_run_reports_unknown_token_cost_without_confirmation() {
     let directory = safe_tempdir();
     let output = command()
         .env_remove("OPENAI_API_KEY")
@@ -1358,7 +1463,12 @@ fn high_quality_dry_run_shows_preview_without_billable_confirmation() {
     assert!(output.status.success(), "{output:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["status"], "dry_run");
-    assert_eq!(report["cost_preview"]["estimated_output_usd"], "$0.211000");
+    assert_eq!(report["cost_preview"]["status"], "unavailable");
+    assert_eq!(
+        report["cost_preview"]["reason"],
+        "model_output_token_estimate_unavailable"
+    );
+    assert_eq!(report["request"]["model"], "gpt-image-2.6-flare");
     assert!(!directory.path().join("high.png").exists());
 }
 
@@ -1625,6 +1735,30 @@ fn malformed_multi_image_response_publishes_no_partial_files() {
     assert!(!directory.path().join("pair-02.png").exists());
     let request = server.join().unwrap();
     assert_eq!(request.request_json["n"], 2);
+}
+
+#[test]
+fn ai_help_reports_operation_specific_models_and_quality_support() {
+    let output = command()
+        .env_remove("OPENAI_API_KEY")
+        .args(["ai-help", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let help: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let models = help["model_capabilities"].as_array().unwrap();
+    assert_eq!(models[0]["model"], "gpt-image-2.6-flare");
+    assert!(models[0]["unsupported_endpoints"]
+        .as_array()
+        .unwrap()
+        .contains(&Value::String("Batch".to_owned())));
+    assert_eq!(models[1]["model"], "gpt-image-2.5-flare");
+    assert!(models[1]["supported_quality"]
+        .as_array()
+        .unwrap()
+        .contains(&Value::String("xhigh".to_owned())));
+    assert_eq!(models[2]["model"], "gpt-image-2");
+    assert_eq!(models[2]["legacy_recovery_only"], true);
 }
 
 #[test]
@@ -2397,6 +2531,7 @@ fn batch_submit_status_and_retrieve_publish_in_order() {
     assert!(batch_input.contains("purpose"));
     assert!(batch_input.contains("\"quality\":\"low\""));
     assert!(batch_input.contains("\"size\":\"1024x1024\""));
+    assert!(batch_input.contains("\"model\":\"gpt-image-2.5-flare\""));
     assert_eq!(requests[1].path, "/v1/batches");
     assert_eq!(requests[2].path, "/v1/batches/batch-test");
     assert_eq!(requests[3].path, "/v1/batches/batch-test");
@@ -2472,11 +2607,12 @@ fn batch_request_file_resolves_during_dry_run_without_a_key() {
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["status"], "dry_run");
     assert_eq!(report["outputs"].as_array().unwrap().len(), 2);
-    assert_eq!(report["cost_preview"]["status"], "estimated");
+    assert_eq!(report["request"]["model"], "gpt-image-2.5-flare");
+    assert_eq!(report["cost_preview"]["status"], "unavailable");
     assert_eq!(report["cost_preview"]["transport"], "batch");
     assert_eq!(
-        report["cost_preview"]["estimated_output_nano_usd"],
-        6_000_000
+        report["cost_preview"]["reason"],
+        "model_output_token_estimate_unavailable"
     );
 }
 
@@ -2769,6 +2905,8 @@ fn run_direct_requires_plan_approval_and_bounds_parallel_requests() {
     assert!(plan.status.success(), "{plan:?}");
     let plan_report: Value = serde_json::from_slice(&plan.stdout).unwrap();
     assert_eq!(plan_report["status"], "dry_run");
+    assert_eq!(plan_report["schema_version"], 2);
+    assert_eq!(plan_report["model"], "gpt-image-2.6-flare");
     assert_eq!(plan_report["total_assets"], 2);
     let digest = plan_report["plan_digest"].as_str().unwrap().to_owned();
     assert_eq!(digest.len(), 64);
@@ -2817,7 +2955,8 @@ fn run_direct_requires_plan_approval_and_bounds_parallel_requests() {
     );
     assert!(requests
         .iter()
-        .all(|request| request.request_json["quality"] == "low"));
+        .all(|request| request.request_json["quality"] == "low"
+            && request.request_json["model"] == "gpt-image-2.6-flare"));
 }
 
 #[test]
@@ -2856,6 +2995,8 @@ fn run_direct_serializes_competing_coordinators_for_one_run_file() {
         .unwrap();
     assert!(plan.status.success(), "{plan:?}");
     let plan_report: Value = serde_json::from_slice(&plan.stdout).unwrap();
+    assert_eq!(plan_report["schema_version"], 2);
+    assert_eq!(plan_report["model"], "gpt-image-2.6-flare");
     let digest = plan_report["plan_digest"].as_str().unwrap().to_owned();
     let run_file = directory.path().join("run.json");
     let args = vec![
@@ -2946,6 +3087,8 @@ fn run_direct_rejects_hard_linked_run_file_alias_before_network() {
         .unwrap();
     assert!(plan.status.success(), "{plan:?}");
     let plan_report: Value = serde_json::from_slice(&plan.stdout).unwrap();
+    assert_eq!(plan_report["schema_version"], 2);
+    assert_eq!(plan_report["model"], "gpt-image-2.6-flare");
     let digest = plan_report["plan_digest"].as_str().unwrap().to_owned();
     let run_file = directory.path().join("run.json");
     let output = output_dir.join("one.png");
@@ -3616,6 +3759,447 @@ fn run_direct_migrates_legacy_coordinator_state_before_resume() {
 }
 
 #[test]
+fn legacy_direct_run_recovers_state_without_dispatching_again() {
+    let directory = safe_tempdir();
+    let output_dir = directory.path().join("images");
+    fs::create_dir(&output_dir).unwrap();
+    let manifest = directory.path().join("assets.jsonl");
+    let manifest_bytes = b"{\"id\":\"one\",\"prompt\":\"legacy asset\"}\n";
+    fs::write(&manifest, manifest_bytes).unwrap();
+    let (url, server) = spawn_request_probe();
+    let digest = legacy_run_plan_digest(
+        "run.direct",
+        manifest_bytes,
+        &output_dir,
+        &url,
+        "one",
+        "legacy asset",
+        1,
+    );
+    let run_file = directory.path().join("run.json");
+    let manifest_sha256 = format!("{:x}", Sha256::digest(manifest_bytes));
+    fs::write(
+        &run_file,
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "operation": "run.direct",
+            "plan_digest": digest,
+            "manifest_sha256": manifest_sha256,
+            "output_dir": output_dir,
+            "state_path": run_file,
+            "assets": [{
+                "id": "one",
+                "output": "one.png",
+                "state": "planned",
+                "request_id": null,
+                "http_status": null,
+                "outputs": [],
+                "retained_artifacts": [],
+                "possibly_modified_paths": [],
+                "error": null
+            }],
+            "created_at": 1,
+            "updated_at": 1
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let resumed = command()
+        .env("OPENAI_API_KEY", "test-key")
+        .args([
+            "run",
+            "direct",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--output-dir",
+            output_dir.to_str().unwrap(),
+            "--run-file",
+            run_file.to_str().unwrap(),
+            "--approve-plan",
+            &digest,
+            "--max-concurrency",
+            "1",
+            "--api-base-url",
+            &url,
+            "--allow-insecure-localhost",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(resumed.status.code(), Some(10), "{resumed:?}");
+    let report: Value = serde_json::from_slice(&resumed.stdout).unwrap();
+    assert_eq!(report["model"], "gpt-image-2");
+    assert_eq!(report["plan_digest"], digest);
+    assert_eq!(report["status"], "stopped");
+    assert_eq!(report["assets"][0]["state"], "not_started");
+    assert!(report["next_action"]
+        .as_str()
+        .unwrap()
+        .contains("recovery-only"));
+    assert_eq!(server.join().unwrap().len(), 0);
+}
+
+#[test]
+fn legacy_direct_run_preserves_schema_two_sidecar_outcomes() {
+    let directory = safe_tempdir();
+    let output_dir = directory.path().join("images");
+    fs::create_dir(&output_dir).unwrap();
+    let manifest = directory.path().join("assets.jsonl");
+    let manifest_bytes = b"{\"id\":\"one\",\"prompt\":\"legacy asset\"}\n";
+    fs::write(&manifest, manifest_bytes).unwrap();
+    let (url, server) = spawn_server(
+        "200 OK",
+        format!(r#"{{"data":[{{"b64_json":"{PNG_BASE64}"}}]}}"#),
+    );
+    let plan = command()
+        .env_remove("OPENAI_API_KEY")
+        .args([
+            "run",
+            "direct",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--output-dir",
+            output_dir.to_str().unwrap(),
+            "--max-concurrency",
+            "1",
+            "--max-assets",
+            "1",
+            "--api-base-url",
+            &url,
+            "--allow-insecure-localhost",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    let plan_report: Value = serde_json::from_slice(&plan.stdout).unwrap();
+    let run_file = directory.path().join("run.json");
+    let first = command()
+        .env("OPENAI_API_KEY", "test-key")
+        .args([
+            "run",
+            "direct",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--output-dir",
+            output_dir.to_str().unwrap(),
+            "--run-file",
+            run_file.to_str().unwrap(),
+            "--approve-plan",
+            plan_report["plan_digest"].as_str().unwrap(),
+            "--max-concurrency",
+            "1",
+            "--max-assets",
+            "1",
+            "--api-base-url",
+            &url,
+            "--allow-insecure-localhost",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(first.status.success(), "{first:?}");
+    let request = server.join().unwrap();
+    assert!(request.path_is_correct);
+    assert_eq!(request.request_json["model"], "gpt-image-2.6-flare");
+
+    let digest = legacy_run_plan_digest(
+        "run.direct",
+        manifest_bytes,
+        &output_dir,
+        &url,
+        "one",
+        "legacy asset",
+        1,
+    );
+    let mut state: Value = serde_json::from_slice(&fs::read(&run_file).unwrap()).unwrap();
+    assert_eq!(state["schema_version"], 2);
+    state["plan_digest"] = Value::String(digest.clone());
+    fs::write(&run_file, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+
+    let resumed = command()
+        .env_remove("OPENAI_API_KEY")
+        .args([
+            "run",
+            "direct",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--output-dir",
+            output_dir.to_str().unwrap(),
+            "--run-file",
+            run_file.to_str().unwrap(),
+            "--approve-plan",
+            &digest,
+            "--max-concurrency",
+            "1",
+            "--max-assets",
+            "1",
+            "--api-base-url",
+            &url,
+            "--allow-insecure-localhost",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert!(resumed.status.success(), "{resumed:?}");
+    let report: Value = serde_json::from_slice(&resumed.stdout).unwrap();
+    assert_eq!(report["model"], "gpt-image-2");
+    assert_eq!(report["status"], "success");
+    assert_eq!(report["assets"][0]["state"], "succeeded");
+    assert!(output_dir.join("one.png").is_file());
+}
+
+#[test]
+fn legacy_batch_run_skips_unstarted_shard_even_with_output_collision() {
+    let directory = safe_tempdir();
+    let output_dir = directory.path().join("images");
+    fs::create_dir(&output_dir).unwrap();
+    fs::write(output_dir.join("one.png"), b"existing output").unwrap();
+    let manifest = directory.path().join("assets.jsonl");
+    let manifest_bytes = b"{\"id\":\"one\",\"prompt\":\"legacy asset\"}\n";
+    fs::write(&manifest, manifest_bytes).unwrap();
+    let (url, server) = spawn_request_probe();
+    let digest = legacy_run_plan_digest(
+        "run.batch",
+        manifest_bytes,
+        &output_dir,
+        &url,
+        "one",
+        "legacy asset",
+        1,
+    );
+    let run_file = directory.path().join("run.json");
+    let shard_file = directory.path().join("run.shard-00000.json");
+    let manifest_sha256 = format!("{:x}", Sha256::digest(manifest_bytes));
+    fs::write(
+        &run_file,
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "operation": "run.batch",
+            "plan_digest": digest,
+            "manifest_sha256": manifest_sha256,
+            "output_dir": output_dir,
+            "state_path": run_file,
+            "shards": [{
+                "index": 0,
+                "asset_ids": ["one"],
+                "job_file": shard_file,
+                "state": "planned",
+                "batch_id": null,
+                "remote_status": null,
+                "error": null
+            }],
+            "created_at": 1,
+            "updated_at": 1
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let resumed = command()
+        .env("OPENAI_API_KEY", "test-key")
+        .args([
+            "run",
+            "batch",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--output-dir",
+            output_dir.to_str().unwrap(),
+            "--run-file",
+            run_file.to_str().unwrap(),
+            "--approve-plan",
+            &digest,
+            "--shard-size",
+            "1",
+            "--max-active-batches",
+            "1",
+            "--max-assets",
+            "1",
+            "--api-base-url",
+            &url,
+            "--allow-insecure-localhost",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(resumed.status.code(), Some(10), "{resumed:?}");
+    let report: Value = serde_json::from_slice(&resumed.stdout).unwrap();
+    assert_eq!(report["model"], "gpt-image-2");
+    assert_eq!(report["plan_digest"], digest);
+    assert_eq!(report["status"], "stopped");
+    assert_eq!(report["shards"][0]["state"], "not_started");
+    assert!(report["next_action"]
+        .as_str()
+        .unwrap()
+        .contains("recovery-only"));
+    assert!(!shard_file.exists());
+    assert_eq!(server.join().unwrap().len(), 0);
+}
+
+#[test]
+fn legacy_batch_run_observes_only_child_with_parent_model() {
+    let directory = safe_tempdir();
+    let output_dir = directory.path().join("images");
+    fs::create_dir(&output_dir).unwrap();
+    let manifest = directory.path().join("assets.jsonl");
+    let manifest_bytes = b"{\"id\":\"one\",\"prompt\":\"legacy asset\"}\n";
+    fs::write(&manifest, manifest_bytes).unwrap();
+    let (url, server) = spawn_fixed_response_server(
+        "GET",
+        "/v1/batches/batch-legacy",
+        "200 OK",
+        r#"{"id":"batch-legacy","status":"in_progress","input_file_id":"file-legacy","request_counts":{"completed":0,"failed":0,"total":1}}"#,
+    );
+    let digest = legacy_run_plan_digest(
+        "run.batch",
+        manifest_bytes,
+        &output_dir,
+        &url,
+        "one",
+        "legacy asset",
+        1,
+    );
+    let run_file = directory.path().join("run.json");
+    let shard_file = directory.path().join("run.shard-00000.json");
+    let manifest_sha256 = format!("{:x}", Sha256::digest(manifest_bytes));
+    let asset = codex_image_cli::manifest::ManifestAsset {
+        id: "one".to_owned(),
+        prompt: "legacy asset".to_owned(),
+        stem: "one".to_owned(),
+    };
+    let generation = codex_image_cli::cli::GenerateArgs {
+        request_file: None,
+        provider: codex_image_cli::cli::Provider::Api,
+        prompt: Some("legacy asset".to_owned()),
+        prompt_file: None,
+        n: 1,
+        output_dir: output_dir.clone(),
+        name: Some("one".to_owned()),
+        prefix: None,
+        format: codex_image_cli::cli::OutputFormat::Png,
+        size: "1024x1024".to_owned(),
+        quality: codex_image_cli::cli::Quality::Low,
+        confirm_high_quality: false,
+        background: codex_image_cli::cli::Background::Auto,
+        compression: None,
+        moderation: codex_image_cli::cli::Moderation::Auto,
+        overwrite: false,
+        dry_run: false,
+        timeout_seconds: 180,
+        api_base_url: url.clone(),
+        dangerously_allow_api_key_to: None,
+        allow_insecure_localhost: true,
+    };
+    let custom_ids = vec!["job-legacy-00".to_owned()];
+    let (input_sha256, input_bytes) = codex_image_cli::batch::input_fingerprint_for_model(
+        &generation,
+        &[asset],
+        &custom_ids,
+        "gpt-image-2",
+    )
+    .unwrap();
+    fs::write(
+        &shard_file,
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": codex_image_cli::batch::JOB_SCHEMA_VERSION,
+            "revision": 0,
+            "job_id": "job-legacy",
+            "state_path": shard_file,
+            "state": "submitted",
+            "provider": "api",
+            "model": "gpt-image-2",
+            "api_base_url": url,
+            "output_dir": output_dir,
+            "output_names": ["one.png"],
+            "overwrite": false,
+            "format": "png",
+            "image_count": 1,
+            "quality": "low",
+            "size": "1024x1024",
+            "background": "auto",
+            "compression": null,
+            "moderation": "auto",
+            "custom_ids": custom_ids,
+            "input_sha256": input_sha256,
+            "input_bytes": input_bytes,
+            "input_file_id": "file-legacy",
+            "batch_id": "batch-legacy",
+            "output_file_id": null,
+            "error_file_id": null,
+            "remote_status": "in_progress",
+            "request_counts": null,
+            "publishing": null,
+            "retained_artifacts": [],
+            "created_at": 1,
+            "updated_at": 1
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        &run_file,
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": 1,
+            "operation": "run.batch",
+            "plan_digest": digest,
+            "manifest_sha256": manifest_sha256,
+            "output_dir": output_dir,
+            "state_path": run_file,
+            "shards": [{
+                "index": 0,
+                "asset_ids": ["one"],
+                "job_file": shard_file,
+                "state": "submitted",
+                "batch_id": "batch-legacy",
+                "remote_status": "in_progress",
+                "error": null
+            }],
+            "created_at": 1,
+            "updated_at": 1
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let resumed = command()
+        .env("OPENAI_API_KEY", "test-key")
+        .args([
+            "run",
+            "batch",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--output-dir",
+            output_dir.to_str().unwrap(),
+            "--run-file",
+            run_file.to_str().unwrap(),
+            "--approve-plan",
+            &digest,
+            "--shard-size",
+            "1",
+            "--max-active-batches",
+            "1",
+            "--max-assets",
+            "1",
+            "--api-base-url",
+            &url,
+            "--allow-insecure-localhost",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(resumed.status.code(), Some(8), "{resumed:?}");
+    let report: Value = serde_json::from_slice(&resumed.stdout).unwrap();
+    assert_eq!(report["model"], "gpt-image-2");
+    assert_eq!(report["plan_digest"], digest);
+    assert_eq!(report["status"], "pending");
+    assert_eq!(report["shards"][0]["remote_status"], "in_progress");
+    let request = server.join().unwrap();
+    assert_eq!(request.method, "GET");
+    assert_eq!(request.path, "/v1/batches/batch-legacy");
+}
+
+#[test]
 fn run_direct_rejects_a_mutated_manifest_before_network() {
     let directory = safe_tempdir();
     let output_dir = directory.path().join("images");
@@ -3704,6 +4288,8 @@ fn run_batch_shards_manifest_and_resume_without_duplicate_post() {
         .unwrap();
     assert!(plan.status.success(), "{plan:?}");
     let plan_report: Value = serde_json::from_slice(&plan.stdout).unwrap();
+    assert_eq!(plan_report["schema_version"], 2);
+    assert_eq!(plan_report["model"], "gpt-image-2.5-flare");
     let digest = plan_report["plan_digest"].as_str().unwrap().to_owned();
     let run_file = directory.path().join("batch-run.json");
     let output = command()
@@ -3747,7 +4333,11 @@ fn run_batch_shards_manifest_and_resume_without_duplicate_post() {
     assert!(resumed.status.success(), "{resumed:?}");
     let resumed_report: Value = serde_json::from_slice(&resumed.stdout).unwrap();
     assert_eq!(resumed_report["status"], "success");
-    assert_eq!(server.join().unwrap().len(), 4);
+    let requests = server.join().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        String::from_utf8_lossy(&requests[0].body).contains("\"model\":\"gpt-image-2.5-flare\"")
+    );
 }
 
 #[test]

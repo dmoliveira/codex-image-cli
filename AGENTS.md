@@ -1,6 +1,11 @@
 # `codex-image` agent guide 🤖🖼️
 
-`codex-image` is a zero-interaction Rust CLI for the documented OpenAI GPT Image 2 API.
+`codex-image` is a zero-interaction Rust CLI for the documented OpenAI GPT Image API.
+
+Direct Image API generation uses `gpt-image-2.6-flare`; new Batch jobs use
+`gpt-image-2.5-flare` because GPT Image 2.6 does not support Batch. See
+`ai-help --json` for the operation/model matrix. Existing `gpt-image-2` Batch
+jobs remain supported for recovery.
 
 ## Non-negotiable safety rules
 

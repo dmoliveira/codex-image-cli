@@ -34,7 +34,8 @@ pub const COST_PREVIEW_SOURCE: &str =
 const LEDGER_SCHEMA_VERSION: u8 = 1;
 const MAX_LEDGER_BYTES: usize = 16 * 1024 * 1024;
 const MAX_LEDGER_LINE_BYTES: usize = 256 * 1024;
-const PRICING_VERSION: &str = "openai-gpt-image-2-2026-08";
+const PRICING_VERSION: &str = "openai-gpt-image-token-rates-2026-12";
+const LEGACY_PRICING_VERSION: &str = "openai-gpt-image-2-2026-08";
 const PRICING_SOURCE: &str = "https://developers.openai.com/api/docs/pricing#image-generation";
 const MAX_USAGE_TOKENS: u64 = 1_000_000_000_000;
 static EVENT_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -55,10 +56,9 @@ pub enum CostPreviewStatus {
 
 /// A non-binding preflight estimate of image-output charges.
 ///
-/// The official GPT Image 2 guide publishes per-image output prices for a
-/// small set of standard sizes. It does not publish a deterministic token
-/// formula for every supported resolution, so prompt and input-image charges
-/// are deliberately excluded rather than guessed.
+/// The legacy GPT Image 2 guide publishes per-image output prices for a small
+/// set of standard sizes. Newer models are token-priced, so the CLI does not
+/// invent a deterministic output estimate before receiving usage.
 #[derive(Debug, Clone, Serialize)]
 pub struct CostPreview {
     pub status: CostPreviewStatus,
@@ -119,7 +119,7 @@ pub fn preflight_preview(
         return unavailable("custom_endpoint_unpriced");
     }
     if model != "gpt-image-2" {
-        return unavailable("model_unpriced");
+        return unavailable("model_output_token_estimate_unavailable");
     }
     if image_count == 0 {
         return unavailable("invalid_image_count");
@@ -142,7 +142,7 @@ pub fn preflight_preview(
     };
     let mut preview = common();
     preview.status = CostPreviewStatus::Estimated;
-    preview.pricing_version = Some(PRICING_VERSION.to_owned());
+    preview.pricing_version = Some(LEGACY_PRICING_VERSION.to_owned());
     preview.basis = Some("official_per_image_output_price_table");
     preview.estimated_output_nano_usd = Some(total_nano_usd);
     preview.estimated_output_usd = Some(format_usd(total_nano_usd));
@@ -362,7 +362,7 @@ impl CostLedger {
                 }
             }
         }
-        let pricing_eligible = base.pricing_version == PRICING_VERSION;
+        let pricing_eligible = supported_pricing_version(&base.pricing_version);
         let estimated_nano_usd = if kind == CostEventKind::Final {
             estimate_nano_usd(usage.as_ref(), base.transport, pricing_eligible)
         } else {
@@ -435,12 +435,18 @@ fn same_spec(event: &CostEvent, spec: &CostOperationSpec) -> bool {
         && event.size == spec.size
         && event.output_format == spec.output_format
         && event.custom_id == spec.custom_id
-        && event.pricing_version
-            == if spec.pricing_eligible {
-                PRICING_VERSION
-            } else {
-                "custom_endpoint_unpriced"
-            }
+        && pricing_version_matches_spec(&event.pricing_version, spec)
+}
+
+fn pricing_version_matches_spec(version: &str, spec: &CostOperationSpec) -> bool {
+    if !spec.pricing_eligible {
+        return version == "custom_endpoint_unpriced";
+    }
+    if spec.model == crate::LEGACY_BATCH_MODEL {
+        supported_pricing_version(version)
+    } else {
+        version == PRICING_VERSION
+    }
 }
 
 fn same_resolution(
@@ -1015,7 +1021,7 @@ fn validate_event(event: &CostEvent) -> Result<(), AppError> {
             "The cost ledger contains an invalid record.",
         ));
     }
-    if event.pricing_version != PRICING_VERSION
+    if !supported_pricing_version(&event.pricing_version)
         && event.pricing_version != "custom_endpoint_unpriced"
     {
         return Err(AppError::preflight(
@@ -1070,7 +1076,7 @@ fn validate_event(event: &CostEvent) -> Result<(), AppError> {
             ));
         }
         if event.kind == CostEventKind::Final
-            && event.pricing_version == PRICING_VERSION
+            && supported_pricing_version(&event.pricing_version)
             && event.estimated_nano_usd != estimate_nano_usd(Some(usage), event.transport, true)
         {
             return Err(AppError::preflight(
@@ -1084,7 +1090,7 @@ fn validate_event(event: &CostEvent) -> Result<(), AppError> {
             estimate_nano_usd(
                 Some(usage),
                 event.transport,
-                event.pricing_version == PRICING_VERSION,
+                supported_pricing_version(&event.pricing_version),
             )
         });
         if event.estimated_nano_usd != expected {
@@ -1157,6 +1163,10 @@ fn estimate_nano_usd(
         .checked_add(u128::from(image_input).checked_mul(u128::from(image_input_rate))?)?
         .checked_add(u128::from(image_output).checked_mul(u128::from(image_output_rate))?)?;
     u64::try_from(total).ok()
+}
+
+fn supported_pricing_version(version: &str) -> bool {
+    matches!(version, PRICING_VERSION | LEGACY_PRICING_VERSION)
 }
 
 fn split_input_tokens(
@@ -1594,6 +1604,7 @@ pub struct CostRequestSummary {
     pub quality: String,
     pub size: String,
     pub output_format: String,
+    pub pricing_version: String,
     pub batch_id: Option<String>,
     pub custom_id: Option<String>,
     pub request_id: Option<String>,
@@ -1741,6 +1752,7 @@ fn request_summary(operation: &CostOperation) -> CostRequestSummary {
         quality: operation.quality.clone(),
         size: operation.size.clone(),
         output_format: operation.output_format.clone(),
+        pricing_version: operation.pricing_version.clone(),
         batch_id: operation.batch_id.clone(),
         custom_id: operation.custom_id.clone(),
         request_id: operation.request_id.clone(),
@@ -1881,6 +1893,10 @@ mod tests {
                 preflight_preview(CostTransport::Live, "gpt-image-2", 1, quality, size, true);
             assert_eq!(preview.status, CostPreviewStatus::Estimated);
             assert_eq!(preview.estimated_output_nano_usd, Some(price));
+            assert_eq!(
+                preview.pricing_version.as_deref(),
+                Some(LEGACY_PRICING_VERSION)
+            );
         }
 
         let live = preflight_preview(
@@ -1912,6 +1928,18 @@ mod tests {
         assert_eq!(unavailable.status, CostPreviewStatus::Unavailable);
         assert_eq!(unavailable.reason, Some("auto_size_not_in_official_table"));
         assert!(unavailable.estimated_output_usd.is_none());
+
+        for (transport, model) in [
+            (CostTransport::Live, crate::MODEL),
+            (CostTransport::Batch, crate::BATCH_MODEL),
+        ] {
+            let preview = preflight_preview(transport, model, 1, "low", "1024x1024", true);
+            assert_eq!(preview.status, CostPreviewStatus::Unavailable);
+            assert_eq!(
+                preview.reason,
+                Some("model_output_token_estimate_unavailable")
+            );
+        }
     }
 
     #[test]
@@ -2018,6 +2046,74 @@ mod tests {
         let operations = fold_events(&[start, final_event.clone(), final_event]).unwrap();
         assert_eq!(operations.len(), 1);
         assert_eq!(operations[0].estimated_nano_usd, Some(650_000));
+    }
+
+    #[test]
+    fn reads_legacy_token_pricing_events_after_rate_version_update() {
+        let spec = CostOperationSpec {
+            operation_id: "live/legacy".to_owned(),
+            transport: CostTransport::Live,
+            model: "gpt-image-2".to_owned(),
+            image_count: 1,
+            quality: "low".to_owned(),
+            size: "auto".to_owned(),
+            output_format: "png".to_owned(),
+            pricing_eligible: true,
+            batch_id: None,
+            custom_id: None,
+        };
+        let mut started = start_event(&spec, 1_700_000_000);
+        started.pricing_version = LEGACY_PRICING_VERSION.to_owned();
+        let final_event = CostEvent {
+            schema_version: LEDGER_SCHEMA_VERSION,
+            event_id: "legacy-final".to_owned(),
+            operation_id: spec.operation_id,
+            kind: CostEventKind::Final,
+            recorded_at: 1_700_000_001,
+            started_at: 1_700_000_000,
+            transport: CostTransport::Live,
+            model: "gpt-image-2".to_owned(),
+            image_count: 1,
+            quality: "low".to_owned(),
+            size: "auto".to_owned(),
+            output_format: "png".to_owned(),
+            pricing_version: LEGACY_PRICING_VERSION.to_owned(),
+            batch_id: None,
+            custom_id: None,
+            request_id: Some("legacy-request".to_owned()),
+            outcome: CostOutcome::Succeeded,
+            usage: Some(usage(10, 20)),
+            estimated_nano_usd: Some(650_000),
+        };
+        validate_event(&started).unwrap();
+        validate_event(&final_event).unwrap();
+        let operations = fold_events(&[started, final_event]).unwrap();
+        assert_eq!(operations.len(), 1);
+        assert_eq!(operations[0].pricing_version, LEGACY_PRICING_VERSION);
+        assert_eq!(operations[0].estimated_nano_usd, Some(650_000));
+    }
+
+    #[test]
+    fn reuses_legacy_model_operations_with_their_historical_pricing_snapshot() {
+        let spec = CostOperationSpec {
+            operation_id: "batch/legacy".to_owned(),
+            transport: CostTransport::Batch,
+            model: crate::LEGACY_BATCH_MODEL.to_owned(),
+            image_count: 1,
+            quality: "low".to_owned(),
+            size: "auto".to_owned(),
+            output_format: "png".to_owned(),
+            pricing_eligible: true,
+            batch_id: None,
+            custom_id: Some("legacy-00".to_owned()),
+        };
+        let mut event = start_event(&spec, 1_700_000_000);
+        event.pricing_version = LEGACY_PRICING_VERSION.to_owned();
+        assert!(same_spec(&event, &spec));
+
+        let mut current_model_event = event;
+        current_model_event.model = crate::BATCH_MODEL.to_owned();
+        assert!(!same_spec(&current_model_event, &spec));
     }
 
     #[test]

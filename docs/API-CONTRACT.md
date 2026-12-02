@@ -17,7 +17,7 @@ Every generation report includes:
   "request": {
     "attempted": true,
     "image_count": 1,
-    "model": "gpt-image-2",
+    "model": "gpt-image-2.6-flare",
     "provider": "api",
     "request_id": "optional-safe-request-id"
   },
@@ -26,21 +26,18 @@ Every generation report includes:
   "retained_artifacts": [],
    "possibly_modified_paths": [],
    "cost_preview": {
-     "status": "estimated",
+      "status": "unavailable",
      "currency": "USD",
      "scope": "output_only",
      "total_cost_status": "unknown",
-     "model": "gpt-image-2",
+      "model": "gpt-image-2.6-flare",
      "transport": "live",
      "image_count": 1,
      "quality": "medium",
      "size": "1536x1024",
-     "pricing_version": "openai-gpt-image-2-2026-08",
-     "pricing_source": "https://developers.openai.com/api/docs/guides/image-generation#calculating-costs",
-     "basis": "official_per_image_output_price_table",
-     "estimated_output_nano_usd": 41000000,
-     "estimated_output_usd": "$0.041000",
-     "excluded_charges": ["text_input_tokens", "image_input_tokens"]
+      "pricing_source": "https://developers.openai.com/api/docs/guides/image-generation#calculating-costs",
+      "excluded_charges": ["text_input_tokens", "image_input_tokens"],
+      "reason": "model_output_token_estimate_unavailable"
    }
 }
 ```
@@ -57,13 +54,13 @@ Failure reports add:
 
 `outputs` is populated only after all requested files are published. `retained_artifacts` lists private backups deliberately retained after a successful overwrite; they are not automatically unlinked because a pathname-only cleanup can race a competing writer. `possibly_modified_paths` lists outputs/private artifacts that need inspection after a failure. The CLI never calls a multi-file result successful after a partial publication.
 
-`cost_preview` is a non-binding preflight estimate of image-output charges. Its `scope` is always `output_only` and `total_cost_status` is always `unknown`. It is included in dry-run, successful generation, and Batch lifecycle reports after request validation. The estimate uses the official GPT Image 2 per-image output table only for `1024x1024`, `1024x1536`, and `1536x1024`; Batch applies the documented 50% rate. Prompt text and input-image charges are excluded because the CLI cannot derive authoritative pre-request token usage. `status: "unavailable"` includes a machine-readable `reason` such as `custom_endpoint_unpriced`, `auto_size_not_in_official_table`, or `size_or_quality_not_in_official_table`. An unavailable preview is not a safety failure and does not imply zero cost.
+`cost_preview` is a non-binding preflight estimate of image-output charges. Its `scope` is always `output_only` and `total_cost_status` is always `unknown`. It is included in dry-run, successful generation, and Batch lifecycle reports after request validation. The current `gpt-image-2.6-flare` and `gpt-image-2.5-flare` models are token-priced; this CLI does not predict their output-token counts, so previews are `unavailable` with reason `model_output_token_estimate_unavailable`. The historical GPT Image 2 per-image output table remains available only for legacy job reporting. Prompt text and input-image charges are excluded rather than guessed. An unavailable preview is not a safety failure and does not imply zero cost.
 
-`generate --dry-run` and `batch submit --dry-run` validate endpoint policy and inspect output-directory/target safety without reading a key, writing the ledger, creating stages/job files, or using the network. `--quality high` still requires confirmation for a billable request, but dry-run may show its request-specific preview without `--confirm-high-quality`.
+`generate --dry-run` and `batch submit --dry-run` validate endpoint policy and inspect output-directory/target safety without reading a key, writing the ledger, creating stages/job files, or using the network. `--quality high`, `xhigh`, or `max` still requires confirmation for a billable request, but dry-run may plan them without `--confirm-high-quality`.
 
 Batch reports add `operation`, job/remote IDs, `remote_status`, `request_counts`, `next_action`, and the same `outputs`, `retained_artifacts`, and `possibly_modified_paths` fields. `batch submit` uploads bounded JSONL input and creates a 24-hour Batch job with output retention configured for 30 days. A newly created Batch may validly report `status: "validating"` with zero request counts while the service parses the input; the client preserves that state and validates counts again once processing begins. `batch status` performs one read and exposes the latest completed/failed/total counts, `batch retrieve` can poll with `--wait` and a bounded `--max-wait-seconds`, `batch cancel` sends one cancellation request, and `batch recover` resumes only a confirmed-safe local state or attaches a manually reconciled remote ID after a read-only verification. Batch is API-only, locally limited to 8 image requests, and its job record never stores the prompt, API key, or image bytes. Remote POST outcomes are never automatically retried. Custom HTTPS and loopback endpoint approvals must be repeated explicitly on each operation; editable job records never grant credential-destination approval.
 
-Manifest run reports use `schema_version: 1` and `operation` values `run.plan`, `run.direct`, or `run.batch`. They expose `plan_digest`, aggregate asset counts, secret-free per-asset direct outcomes or per-shard Batch outcomes, and `next_action`. `run direct` requires `--run-file` and exact `--approve-plan` for billable execution; it marks each asset `dispatch_in_flight` before its one generation POST. `run batch` persists all shard/job paths before any upload/create POST. `outcome_unknown` and `dispatch_in_flight` entries are never automatically retried. `run direct` exits 5 for unknown outcomes, 10 for definitive failures/stopped work, and 0 only when every asset succeeds; `run batch` exits 8 while child Batches remain pending.
+Manifest run reports use `schema_version: 2` and `operation` values `run.plan`, `run.direct`, or `run.batch`. They expose the selected `model`, `plan_digest`, aggregate asset counts, secret-free per-asset direct outcomes or per-shard Batch outcomes, and `next_action`. Current plan digests bind the operation-specific model. `run direct` requires `--run-file` and exact `--approve-plan` for billable execution; it marks each asset `dispatch_in_flight` before its one generation POST. `run batch` persists all shard/job paths before any upload/create POST. `outcome_unknown` and `dispatch_in_flight` entries are never automatically retried. Historical schema-1 model-less plan digests are recognized only against matching durable state and remain recovery-only under `gpt-image-2`: direct runs do not generate again, and Batch runs may inspect/retrieve submitted children but cannot upload or create new jobs. Unstarted work needs a new approved plan and run file. `run direct` exits 5 for unknown outcomes, 10 for definitive failures/stopped work, and 0 only when every asset succeeds; `run batch` exits 8 while child Batches remain pending.
 
 ## Cost tracking
 
@@ -81,7 +78,7 @@ codex-image cost --period year --day-by-day --per-request --json
 codex-image cost --from 2026-08-01 --to 2026-08-08 --day-by-day --per-request --json
 ```
 
-The report uses cost schema version 2, separates live and Batch totals, and includes requests, image counts, priced/unpriced/pending-known/unknown counts, `estimate_coverage`, day rows, and optional per-request rows. `estimate_coverage` is `complete` only when every non-rejected operation has a usable finalized usage estimate; otherwise it is `partial`. `pending_requests` and `unknown_requests` are disjoint; unknown outcomes may have been billed and must not be auto-retried. Amounts are local estimates in USD, calculated from recorded token usage using the versioned GPT Image 2 rate snapshot; OpenAI billing/dashboard records remain authoritative. Missing usage is unpriced. Compatible loopback/custom origins are recorded but unpriced because the OpenAI rate card is not assumed for non-canonical endpoints. Batch uses the documented discounted rate card. The CLI does not infer a fixed per-image charge when token usage is absent. `--day-by-day` emits every selected UTC calendar day and rejects ranges longer than 3,700 days instead of silently omitting zero-usage days.
+The report uses cost schema version 2, separates live and Batch totals, and includes requests, image counts, priced/unpriced/pending-known/unknown counts, `estimate_coverage`, day rows, and optional per-request rows. `estimate_coverage` is `complete` only when every non-rejected operation has a usable finalized usage estimate; otherwise it is `partial`. `pending_requests` and `unknown_requests` are disjoint; unknown outcomes may have been billed and must not be auto-retried. Amounts are local estimates in USD, calculated from recorded token usage using `openai-gpt-image-token-rates-2026-12`; OpenAI billing/dashboard records remain authoritative. Per-request rows include the pricing snapshot used, so existing `openai-gpt-image-2-2026-08` records remain auditable. Missing usage is unpriced. Compatible loopback/custom origins are recorded but unpriced because the OpenAI rate card is not assumed for non-canonical endpoints. Batch uses the documented discounted rate card. The CLI does not infer a fixed per-image charge when token usage is absent. `--day-by-day` emits every selected UTC calendar day and rejects ranges longer than 3,700 days instead of silently omitting zero-usage days.
 
 ```json
 {
@@ -96,7 +93,7 @@ The report uses cost schema version 2, separates live and Batch totals, and incl
   "input_file_id": "file-example",
   "remote_status": "validating",
   "request_counts": { "completed": 0, "failed": 0, "total": 0 },
-  "request": { "attempted": true, "image_count": 2, "model": "gpt-image-2", "provider": "api" },
+   "request": { "attempted": true, "image_count": 2, "model": "gpt-image-2.5-flare", "provider": "api" },
   "http": { "status": 200 },
   "outputs": [],
   "retained_artifacts": [],
@@ -105,7 +102,7 @@ The report uses cost schema version 2, separates live and Batch totals, and incl
 }
 ```
 
-`request.provider` is `api` or `codex`. `request.model` is present only when the provider guarantees the model (`gpt-image-2` for `api`); Codex's built-in image model is intentionally not claimed. `http.status` is present only for API responses. Codex process failures may add `process_exit_code`, `process_timed_out`, `diagnostics_bytes`, and `diagnostics_truncated` to `error`.
+`request.provider` is `api` or `codex`. `request.model` is present only when the provider guarantees the model: direct API generation uses `gpt-image-2.6-flare`, new Batch submissions use `gpt-image-2.5-flare`, and Codex's built-in image model is intentionally not claimed. Existing Batch job reports retain the model recorded in that job file. `http.status` is present only for API responses. Codex process failures may add `process_exit_code`, `process_timed_out`, `diagnostics_bytes`, and `diagnostics_truncated` to `error`.
 
 A cancelled Batch without an output file is a successful terminal observation with `status: "cancelled"` and an empty `outputs` array. If a cancelled Batch has an output file, retrieval uses the same all-or-nothing result validation as other Batch outputs; partial JSONL results are not published.
 
@@ -128,18 +125,26 @@ Terminal `failed` or `expired` Batches are also retrieved when `output_file_id` 
 
 A redirect is refused without forwarding credentials, but it is classified as code 5 rather than code 4 because a POST may have been processed before the redirect response arrived.
 
-## GPT Image 2 compatibility
+## GPT Image model compatibility
 
-The CLI sends one documented Image API `POST /v1/images/generations` request with:
+The CLI uses separate documented model IDs because the latest model does not support every transport:
+
+| Operation | Model | Documented support |
+| --- | --- | --- |
+| `generate`, `run direct` | `gpt-image-2.6-flare` | `POST /v1/images/generations`; Batch unsupported |
+| `batch submit`, `run batch` | `gpt-image-2.5-flare` | `POST /v1/images/generations` and Batch |
+| Existing Batch job recovery | Persisted job model, including legacy `gpt-image-2` | Read/recover only; new submissions use 2.5 Flare |
+
+`ai-help --json` exposes this matrix. The CLI sends one documented Image API `POST /v1/images/generations` request with:
 
 | Field | Local contract |
 | --- | --- |
-| `model` | fixed `gpt-image-2` |
+| `model` | fixed by operation: `gpt-image-2.6-flare` for direct generation, `gpt-image-2.5-flare` for Batch |
 | `prompt` | non-empty, ≤32,000 Unicode scalar values; prompt files are bounded to 256 KiB before decoding |
 | `n` | 1–4 for `generate`; 1–8 for `batch submit` |
-| `size` | `1024x1024` by default, or `auto`/dimensions meeting GPT Image 2’s current 16px/edge/ratio/pixel constraints |
-| `quality` | `low`, `medium`, `high`, `auto`; `high` requires `--confirm-high-quality` |
-| `background` | `auto` or `opaque`; transparent is locally rejected for GPT Image 2 |
+| `size` | `1024x1024` by default, or `auto`/dimensions meeting current GPT Image 2.5/2.6 16px/edge/ratio/pixel constraints; >`2560x1440` is experimental for 2.5 |
+| `quality` | `low`, `medium`, `high`, `xhigh`, `max`, `auto`; `high`, `xhigh`, and `max` require `--confirm-high-quality` |
+| `background` | `auto` or `opaque`; transparent output is not exposed by this CLI |
 | `output_format` | `png`, `jpeg`, `webp` |
 | `output_compression` | 0–100, only JPEG/WebP |
 | `moderation` | `auto`, `low` |

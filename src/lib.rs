@@ -38,9 +38,12 @@ use serde::Serialize;
 
 const MAX_CODEX_DIAGNOSTIC_BYTES: usize = 32 * 1024;
 
-/// Model supported by this focused CLI. Keeping the model fixed lets local
-/// validation match the current documented GPT Image 2 feature set.
-pub const MODEL: &str = "gpt-image-2";
+/// Default model for synchronous Image API generation.
+pub const MODEL: &str = "gpt-image-2.6-flare";
+/// Model used for new Batch jobs because GPT Image 2.6 does not support Batch.
+pub const BATCH_MODEL: &str = "gpt-image-2.5-flare";
+/// Model retained for validating and recovering jobs created by older releases.
+pub const LEGACY_BATCH_MODEL: &str = "gpt-image-2";
 
 /// Validate and execute one image-generation command.
 pub fn run_generate(args: &GenerateArgs) -> Result<RunReport, AppError> {

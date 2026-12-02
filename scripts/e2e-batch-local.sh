@@ -87,12 +87,14 @@ status = json.loads(status_path.read_text(encoding="utf-8"))
 retrieve = json.loads(retrieve_path.read_text(encoding="utf-8"))
 job = json.loads(job_path.read_text(encoding="utf-8"))
 assert submit["ok"] is True and submit["status"] == "validating", submit
+assert submit["request"]["model"] == "gpt-image-2.5-flare", submit
 assert status["ok"] is True and status["status"] == "completed", status
 assert retrieve["ok"] is True and retrieve["status"] == "retrieved", retrieve
 assert status["request_counts"] == {"completed": 1, "failed": 0, "total": 1}, status
 assert status["next_action"] == "run batch retrieve to publish available results", status
 assert image_path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
 assert "offline Batch lifecycle verification image" not in job
+assert job["model"] == "gpt-image-2.5-flare", job
 
 events = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
 assert len(events) == 5, events

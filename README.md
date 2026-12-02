@@ -4,12 +4,12 @@
 
 # Codex Image CLI 🖼️⚡
 
-> A safe, non-interactive Rust CLI for generating OpenAI GPT Image 2 assets from any terminal or AI agent.
+> A safe, non-interactive Rust CLI for generating current OpenAI GPT Image assets from any terminal or AI agent.
 
 [![CI](https://github.com/dmoliveira/codex-image-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/dmoliveira/codex-image-cli/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/dmoliveira/codex-image-cli?display_name=tag&sort=semver)](https://github.com/dmoliveira/codex-image-cli/releases)
 [![Rust 1.86+](https://img.shields.io/badge/Rust-1.86%2B-dea584?logo=rust)](https://www.rust-lang.org/)
-[![GPT Image 2](https://img.shields.io/badge/OpenAI-GPT%20Image%202-412991?logo=openai&logoColor=white)](https://platform.openai.com/docs/guides/image-generation)
+[![GPT Image 2.6 and 2.5](https://img.shields.io/badge/OpenAI-GPT%20Image%202.6%20%2F%202.5-412991?logo=openai&logoColor=white)](https://developers.openai.com/api/docs/guides/image-generation)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f0c674.svg)](LICENSE)
 [![Support via Stripe](https://img.shields.io/badge/support-stripe-635bff?logo=stripe&logoColor=white)](https://buy.stripe.com/8x200i8bSgVe3Vl3g8bfO00)
 
@@ -32,6 +32,11 @@ AI tools such as OpenCode need a small, predictable image command—not a browse
 The direct Image API is the default provider and reads `OPENAI_API_KEY` only from the environment. The explicit `--provider codex` path delegates to the locally authenticated Codex CLI and validates the resulting PNG before publishing it.
 
 ChatGPT/Codex subscriptions and API billing remain separate. API access can also require billing setup and [organization verification](https://help.openai.com/en/articles/10910291-api-organization-verification).
+
+Direct generation defaults to `gpt-image-2.6-flare`. New Batch jobs use
+`gpt-image-2.5-flare`, because GPT Image 2.6 does not support the Batch endpoint.
+The report and Batch job record expose the model used; legacy `gpt-image-2`
+jobs remain readable for recovery.
 
 ## Install from any terminal 🚀
 
@@ -105,13 +110,14 @@ codex-image generate \
   --json
 ```
 
-For canonical OpenAI requests using one of the documented standard sizes,
-the dry-run JSON also includes a non-binding image-output cost preview. It
-does not read a key, reserve files, create a Batch job, or contact the network.
+The dry-run JSON includes a non-binding `cost_preview`. The current models use
+token-based output pricing, so the preview is `unavailable` until actual token
+usage is returned; it does not read a key, reserve files, create a Batch job,
+or contact the network.
 
 That writes `fox-terminal.png` after the generated PNG has passed container validation.
 
-The default API provider supports the documented Image API parameters. Use `--provider codex` for the explicit local subscription path; it currently supports one PNG per command. Use the Batch commands below for bounded asynchronous API jobs.
+The default API provider uses GPT Image 2.6 Flare. Use `--provider codex` for the explicit local subscription path; it currently supports one PNG per command. Use the Batch commands below for bounded asynchronous API jobs, which use GPT Image 2.5 Flare.
 
 ## For AI agents 🤖
 
@@ -152,14 +158,14 @@ codex-image generate --prompt <TEXT> [OPTIONS]
 | `--name STEM` | — | Exact safe stem for one image only: `hero` → `hero.png`. |
 | `--prefix STEM` | `codex-image` | Safe stem for one/many images: `hero` + 3 → `hero-01.png` … |
 | `--format` | `png` | `png`, `jpeg`, or `webp`; response container is verified. |
-| `--size` | `1024x1024` | `auto` or `WIDTHxHEIGHT` within documented GPT Image 2 constraints. Use `--size auto` or a larger explicit size deliberately. |
-| `--quality` | `low` | `low`, `medium`, `high`, or `auto`; `high` requires `--confirm-high-quality`. |
-| `--background` | `auto` | `auto` or `opaque`; GPT Image 2 currently rejects transparent output. |
+| `--size` | `1024x1024` | `auto` or `WIDTHxHEIGHT` within current GPT Image constraints. Resolutions above `2560x1440` are experimental for GPT Image 2.5. |
+| `--quality` | `low` | `low`, `medium`, `high`, `xhigh`, `max`, or `auto`; `high`, `xhigh`, and `max` require `--confirm-high-quality`. |
+| `--background` | `auto` | `auto` or `opaque`; transparent output is not currently exposed by this CLI. |
 | `--compression` | — | 0–100 for JPEG/WebP only. |
 | `--moderation` | `auto` | `auto` or `low`, following the documented API option. |
 | `--overwrite` | off | Atomically exchanges a regular target, then validates that the displaced identity matches preflight. A mismatch is never called success; successful replacements retain a private backup listed in `retained_artifacts`. |
 | `--timeout-seconds` | `180` | 1–300 seconds, one request only. |
-| `--dry-run` | off | Validates endpoint policy and output targets without key read, ledger write, file reservation, DNS, proxy, or HTTP request; canonical standard sizes include a non-binding output-cost preview. High quality may be planned without `--confirm-high-quality`. |
+| `--dry-run` | off | Validates endpoint policy and output targets without key read, ledger write, file reservation, DNS, proxy, or HTTP request. Its non-binding cost preview is unavailable for current token-priced models. High, xhigh, and max quality may be planned without `--confirm-high-quality`. |
 | `--json` | off | Stable JSON schema on stdout; diagnostics are not mixed in. |
 
 `*` Exactly one of `--prompt` and `--prompt-file` is required.
@@ -230,7 +236,10 @@ Use a bounded JSONL manifest for a large, parameterized asset set. Each non-empt
 {"id":"hero-002","prompt":"A cool editorial hero image","name":"hero-002"}
 ```
 
-Plan before spending credits. The plan digest binds the manifest, parameters, output directory, endpoint, and worker/shard settings; reports and run files never contain prompts or keys:
+Plan before spending credits. Direct runs use `gpt-image-2.6-flare`; Batch
+runs use `gpt-image-2.5-flare`. The plan digest binds the selected model, the
+manifest, parameters, output directory, endpoint, and worker/shard settings;
+reports and run files never contain prompts or keys:
 
 ```bash
 codex-image run plan \
@@ -304,9 +313,9 @@ codex-image cost --period year --day-by-day --per-request --json
 codex-image cost --from 2026-08-01 --to 2026-08-08 --day-by-day --per-request --json
 ```
 
-Reports separate live and Batch requests and show priced, unpriced, pending-known, and unknown outcomes plus `estimate_coverage` (`complete` or `partial`). Amounts are local USD estimates from returned token usage and the versioned GPT Image 2 rate snapshot; OpenAI billing records remain authoritative. Missing usage and compatible custom/loopback origins are recorded but unpriced. The append-only ledger defaults to `XDG_STATE_HOME/codex-image/costs.jsonl`, with documented fallbacks in [the API contract](docs/API-CONTRACT.md).
+Reports separate live and Batch requests and show priced, unpriced, pending-known, and unknown outcomes plus `estimate_coverage` (`complete` or `partial`). Amounts are local USD estimates from returned token usage and the versioned GPT Image token-rate snapshot; OpenAI billing records remain authoritative. Missing usage and compatible custom/loopback origins are recorded but unpriced. The append-only ledger defaults to `XDG_STATE_HOME/codex-image/costs.jsonl`, with documented fallbacks in [the API contract](docs/API-CONTRACT.md).
 
-Before spending, parse `cost_preview` from `generate --dry-run --json` or `batch submit --dry-run --json`. For canonical OpenAI requests with `1024x1024`, `1024x1536`, or `1536x1024`, it uses the official GPT Image 2 per-image output table and multiplies by `--n` (Batch uses the discounted rate). It explicitly excludes prompt/input-image charges; `status: "unavailable"` is returned for custom endpoints, Codex, `auto`, and unsupported sizes/qualities. Treat the preview as a planning signal, not a quote or billing record.
+Before spending, parse `cost_preview` from `generate --dry-run --json` or `batch submit --dry-run --json`. The historical GPT Image 2 per-image table is retained for old job records, but the current 2.6/2.5 models are token-priced and this CLI does not predict their output-token counts; their preflight estimate is therefore `unavailable`, not zero. The preview explicitly excludes input charges where an estimate is available. Treat it as a planning signal, not a quote or billing record.
 
 ## Cost and failure safety 🧯
 

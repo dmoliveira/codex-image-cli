@@ -17,8 +17,8 @@ const MAX_REQUEST_FILE_BYTES: usize = 256 * 1024;
 #[command(
     name = "codex-image",
     version,
-    about = "Generate OpenAI GPT Image 2 assets without interactive prompts.",
-    long_about = "A non-interactive, AI-friendly CLI for GPT Image 2. It uses the Image API by default, or the authenticated Codex CLI with --provider codex."
+    about = "Generate OpenAI GPT Image assets without interactive prompts.",
+    long_about = "A non-interactive, AI-friendly CLI. It uses GPT Image 2.6 Flare for direct Image API requests, GPT Image 2.5 Flare for Batch, or the authenticated Codex CLI with --provider codex."
 )]
 pub struct Cli {
     /// Emit exactly one machine-readable JSON object on stdout.
@@ -133,7 +133,7 @@ pub struct RunCommonArgs {
     #[arg(long, value_enum, default_value_t = OutputFormat::Png)]
     pub format: OutputFormat,
 
-    /// `1024x1024` by default, or `auto`/WIDTHxHEIGHT within GPT Image 2 limits.
+    /// `1024x1024` by default, or `auto`/WIDTHxHEIGHT within GPT Image limits.
     #[arg(long, default_value = "1024x1024", value_name = "SIZE")]
     pub size: String,
 
@@ -413,11 +413,11 @@ pub struct GenerateArgs {
     #[arg(long, value_enum, default_value_t = OutputFormat::Png)]
     pub format: OutputFormat,
 
-    /// `1024x1024` by default, or `auto`/WIDTHxHEIGHT within GPT Image 2 limits.
+    /// `1024x1024` by default, or `auto`/WIDTHxHEIGHT within GPT Image limits.
     #[arg(long, default_value = "1024x1024", value_name = "SIZE")]
     pub size: String,
 
-    /// Render quality. `low` is the cost-conscious default; `high` requires explicit confirmation.
+    /// Render quality. `low` is the cost-conscious default; high, xhigh, and max require confirmation.
     #[arg(long, value_enum, default_value_t = Quality::Low)]
     pub quality: Quality,
 
@@ -425,7 +425,7 @@ pub struct GenerateArgs {
     #[arg(long)]
     pub confirm_high_quality: bool,
 
-    /// Background behavior. GPT Image 2 currently supports `auto` and `opaque` only.
+    /// Background behavior. Transparent backgrounds are not currently exposed by this CLI.
     #[arg(long, value_enum, default_value_t = Background::Auto)]
     pub background: Background,
 
@@ -507,6 +507,9 @@ pub enum Quality {
     Low,
     Medium,
     High,
+    #[value(name = "xhigh", alias = "x-high")]
+    XHigh,
+    Max,
 }
 
 impl Quality {
@@ -516,6 +519,8 @@ impl Quality {
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
+            Self::XHigh => "xhigh",
+            Self::Max => "max",
         }
     }
 }
@@ -707,11 +712,11 @@ impl GenerateArgs {
         if self.background == Background::Transparent {
             return Err(AppError::usage(
                 "transparent_background_unsupported",
-                "gpt-image-2 does not currently support transparent backgrounds. Use --background auto or opaque.",
+                "Transparent backgrounds are not currently exposed by this CLI. Use --background auto or opaque.",
             ));
         }
         if require_high_quality_confirmation
-            && self.quality == Quality::High
+            && matches!(self.quality, Quality::High | Quality::XHigh | Quality::Max)
             && !self.confirm_high_quality
         {
             return Err(AppError::usage(
@@ -726,27 +731,23 @@ impl GenerateArgs {
 fn high_quality_confirmation_message(provider: Provider) -> String {
     let provider_note = match provider {
         Provider::Api => {
-            let live = crate::cost::preflight_preview(
+            let preview = crate::cost::preflight_preview(
                 crate::cost::CostTransport::Live,
-                "gpt-image-2",
+                crate::MODEL,
                 1,
                 "high",
                 "1024x1024",
                 true,
             );
-            let batch = crate::cost::preflight_preview(
-                crate::cost::CostTransport::Batch,
-                "gpt-image-2",
-                1,
-                "high",
-                "1024x1024",
-                true,
-            );
-            format!(
-                "For a typical 1024x1024 image, the known output-only estimate is about {} on Standard or {} through Batch; total cost is unknown because input charges are excluded.",
-                live.estimated_output_usd.as_deref().unwrap_or("unavailable"),
-                batch.estimated_output_usd.as_deref().unwrap_or("unavailable")
-            )
+            match preview.estimated_output_usd {
+                Some(estimate) => format!(
+                    "For a typical 1024x1024 image, the known output-only estimate is about {estimate}; total cost is unknown because input charges are excluded."
+                ),
+                None => format!(
+                    "A deterministic output-only estimate is unavailable for {}; actual token usage determines the output cost.",
+                    crate::MODEL
+                ),
+            }
         }
         Provider::Codex => {
             "Codex subscription usage and limits are account-dependent; the CLI cannot verify a dollar estimate locally."
@@ -754,7 +755,7 @@ fn high_quality_confirmation_message(provider: Provider) -> String {
         }
     };
     format!(
-        "--quality high requires --confirm-high-quality. {provider_note} Actual cost varies with resolution and image-output tokens."
+        "--quality high|xhigh|max requires --confirm-high-quality. {provider_note} Actual cost varies with resolution and image-output tokens."
     )
 }
 
@@ -888,8 +889,30 @@ mod tests {
     #[test]
     fn high_quality_requires_explicit_confirmation() {
         let error = high_quality_confirmation_message(Provider::Api);
-        assert!(error.contains("$0.211000"));
+        assert!(error.contains("unavailable"));
         assert!(error.contains("--confirm-high-quality"));
+    }
+
+    #[test]
+    fn xhigh_and_max_quality_require_explicit_confirmation() {
+        for value in ["xhigh", "max"] {
+            let cli = Cli::try_parse_from([
+                "codex-image",
+                "generate",
+                "--prompt",
+                "test",
+                "--quality",
+                value,
+            ])
+            .unwrap();
+            let Command::Generate(args) = cli.command else {
+                panic!("expected generate command");
+            };
+            assert_eq!(
+                args.validate("test").unwrap_err().code,
+                "high_quality_confirmation_required"
+            );
+        }
     }
 
     #[test]

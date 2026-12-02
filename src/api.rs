@@ -49,12 +49,21 @@ pub struct ImageGenerationRequest<'a> {
 
 impl<'a> ImageGenerationRequest<'a> {
     pub fn from_args(prompt: &'a str, args: &'a GenerateArgs) -> Self {
-        Self::from_args_with_count(prompt, args, args.n)
+        Self::from_args_with_model(prompt, args, args.n, MODEL)
     }
 
     pub fn from_args_with_count(prompt: &'a str, args: &'a GenerateArgs, count: u8) -> Self {
+        Self::from_args_with_model(prompt, args, count, MODEL)
+    }
+
+    pub fn from_args_with_model(
+        prompt: &'a str,
+        args: &'a GenerateArgs,
+        count: u8,
+        model: &'static str,
+    ) -> Self {
         Self {
-            model: MODEL,
+            model,
             prompt,
             n: count,
             size: &args.size,
@@ -750,7 +759,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn request_uses_gpt_image_two_and_omits_empty_compression() {
+    fn request_uses_current_direct_model_and_omits_empty_compression() {
         let args = GenerateArgs {
             request_file: None,
             provider: crate::cli::Provider::Api,
@@ -775,9 +784,20 @@ mod tests {
             allow_insecure_localhost: false,
         };
         let body = serde_json::to_value(ImageGenerationRequest::from_args("test", &args)).unwrap();
-        assert_eq!(body["model"], "gpt-image-2");
+        assert_eq!(body["model"], crate::MODEL);
         assert_eq!(body["size"], "1024x1024");
         assert!(body.get("output_compression").is_none());
+
+        for (quality, expected) in [
+            (crate::cli::Quality::XHigh, "xhigh"),
+            (crate::cli::Quality::Max, "max"),
+        ] {
+            let mut args = args.clone();
+            args.quality = quality;
+            let body =
+                serde_json::to_value(ImageGenerationRequest::from_args("test", &args)).unwrap();
+            assert_eq!(body["quality"], expected);
+        }
     }
 
     #[test]
