@@ -25,11 +25,11 @@ AI tools such as OpenCode need a small, predictable image command—not a browse
 - 🔒 **Subscription-first generation**: authenticated Codex CLI by default; direct Image API only with `--provider api`
 - ⏳ **Durable Batch lifecycle**: submit, inspect, retrieve, and cancel bounded API jobs without hidden retries
 - 🧭 **Manifest runs**: plan, resume, shard, and execute large asset sets with bounded direct concurrency or durable Batch children
-- 🧪 **Offline-friendly validation**: `--dry-run`, unit tests, fake-API integration tests, and a tmux E2E harness
+- 🧪 **Layered validation**: unit tests and fake-API offline E2E, plus a required live API image-generation check on pull requests
 
 ## Important account reality ⚠️
 
-Default `generate` calls use the locally authenticated Codex CLI and validate the resulting PNG before publishing it. They do not read `OPENAI_API_KEY` or fall back to the direct API. Use `--provider api` to explicitly select direct Image API billing; that path reads `OPENAI_API_KEY` only from the environment.
+Default `generate` calls use the locally authenticated Codex CLI and fully decode the resulting PNG before publishing it. They do not read `OPENAI_API_KEY` or fall back to the direct API. Use `--provider api` to explicitly select direct Image API billing; that path reads `OPENAI_API_KEY` only from the environment.
 
 ChatGPT/Codex subscriptions and API billing remain separate. Codex subscription usage and limits depend on the account and are not guaranteed to be unlimited or free. API access can also require billing setup and [organization verification](https://help.openai.com/en/articles/10910291-api-organization-verification).
 
@@ -117,7 +117,7 @@ Explicit API requests include a non-binding `cost_preview`, which is
 `unavailable` for current token-priced models until actual token usage is
 returned.
 
-That writes `fox-terminal.png` after the generated PNG has passed container validation.
+That writes `fox-terminal.png` after the generated PNG has passed full decoding.
 
 When selected with `--provider api`, direct generation uses GPT Image 2.6 Flare. The default Codex provider supports one PNG per command and does not claim a specific model ID. Batch commands and manifest `run` execution remain API-only; Batch jobs use GPT Image 2.5 Flare, and manifest execution requires an exact plan approval before billable work.
 
@@ -160,7 +160,7 @@ codex-image generate --prompt <TEXT> [OPTIONS]
 | `--output-dir DIR` | `.` | Existing, non-symlink directory. The CLI never creates it implicitly. |
 | `--name STEM` | — | Exact safe stem for one image only: `hero` → `hero.png`. |
 | `--prefix STEM` | `codex-image` | Safe stem for one/many images: `hero` + 3 → `hero-01.png` … |
-| `--format` | `png` | Codex supports PNG; the direct API also supports JPEG/WebP. Response container is verified. |
+| `--format` | `png` | Codex supports PNG; the direct API also supports JPEG/WebP. Every response is fully decoded before publication. |
 | `--size` | `1024x1024` | Codex treats this as a best-effort hint; the direct API accepts `auto` or `WIDTHxHEIGHT` within current GPT Image constraints. |
 | `--quality` | `low` | Codex treats supported quality as a best-effort hint; the direct API supports `low`, `medium`, `high`, `xhigh`, `max`, or `auto`. High-quality requests require `--confirm-high-quality` where supported. |
 | `--background` | `auto` | Direct API supports `auto` or `opaque`; Codex supports only `auto`. Transparent output is not exposed. |
@@ -345,9 +345,10 @@ For codes 5–7, do not retry; inspect the reported provider and any `possibly_m
 make help
 make check
 make e2e
+make live-image-test
 ```
 
-`make e2e` starts a local fake Image API in a detached `tmux` session, closes stdin, generates a PNG through the real binary, validates its signature/JSON, asserts one request, verifies the test key was not logged, and cleans up.
+`make e2e` starts a local fake Image API in a detached `tmux` session, closes stdin, generates a PNG through the real binary, validates the image/JSON, asserts one request, verifies the test key was not logged, and cleans up. The required `live-image` pull-request check separately makes one real, low-quality API request and fully decodes the returned PNG. It uses a key stored in the approval-protected `live-image-generation` GitHub Environment and incurs API billing. `make live-image-test` runs the same check locally; it is deliberately excluded from `make check` because it is billable.
 
 ## Support this project 💛
 

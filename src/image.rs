@@ -1,5 +1,6 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Deserialize;
+use std::io::Cursor;
 
 use crate::{api::TokenUsage, cli::OutputFormat, report::AppError};
 
@@ -7,6 +8,9 @@ use crate::{api::TokenUsage, cli::OutputFormat, report::AppError};
 /// exhaust local memory/disk. Users needing larger assets can choose JPEG/WebP
 /// or lower resolution; the cap is intentionally documented.
 pub const MAX_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+const MAX_IMAGE_DIMENSION: u32 = 3_840;
+const MAX_IMAGE_PIXELS: u64 = 8_294_400;
+const MAX_DECODED_IMAGE_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
 struct ImageResponse {
@@ -112,7 +116,46 @@ pub fn validate_image_bytes(bytes: Vec<u8>, format: OutputFormat) -> Result<Vec<
             "A returned image did not match the requested container format. No files were published; the request may have been billed.",
         ));
     }
+    decode_image(&bytes, format)?;
     Ok(bytes)
+}
+
+fn decode_image(bytes: &[u8], format: OutputFormat) -> Result<(), AppError> {
+    let image_format = match format {
+        OutputFormat::Png => ::image::ImageFormat::Png,
+        OutputFormat::Jpeg => ::image::ImageFormat::Jpeg,
+        OutputFormat::Webp => ::image::ImageFormat::WebP,
+    };
+    let dimensions_reader = ::image::ImageReader::with_format(Cursor::new(bytes), image_format);
+    let (width, height) = dimensions_reader.into_dimensions().map_err(|_| {
+        AppError::invalid_response(
+            "corrupt_image",
+            "A returned image could not be decoded. No files were published; the request may have been billed.",
+        )
+    })?;
+    if width > MAX_IMAGE_DIMENSION
+        || height > MAX_IMAGE_DIMENSION
+        || u64::from(width).saturating_mul(u64::from(height)) > MAX_IMAGE_PIXELS
+    {
+        return Err(AppError::invalid_response(
+            "image_dimensions_too_large",
+            "A returned image exceeded the local 3,840-pixel edge or 8,294,400-pixel area limit. No files were published; the request may have been billed.",
+        ));
+    }
+
+    let mut limits = ::image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_DIMENSION);
+    limits.max_image_height = Some(MAX_IMAGE_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODED_IMAGE_BYTES);
+
+    let mut reader = ::image::ImageReader::with_format(Cursor::new(bytes), image_format);
+    reader.limits(limits);
+    reader.decode().map(|_| ()).map_err(|_| {
+        AppError::invalid_response(
+            "corrupt_image",
+            "A returned image had the expected container signature but its image data could not be fully decoded. No files were published; the request may have been billed.",
+        )
+    })
 }
 
 fn matches_format(bytes: &[u8], format: OutputFormat) -> bool {
@@ -136,16 +179,35 @@ fn matches_format(bytes: &[u8], format: OutputFormat) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const PNG: &[u8] = b"\x89PNG\r\n\x1a\nmock";
+
+    fn encoded_fixture(format: ::image::ImageFormat) -> Vec<u8> {
+        encoded_fixture_dimensions(format, 2, 2)
+    }
+
+    fn encoded_fixture_dimensions(
+        format: ::image::ImageFormat,
+        width: u32,
+        height: u32,
+    ) -> Vec<u8> {
+        let image = ::image::DynamicImage::ImageRgba8(::image::RgbaImage::from_pixel(
+            width,
+            height,
+            ::image::Rgba([40, 80, 120, 255]),
+        ));
+        let mut cursor = Cursor::new(Vec::new());
+        image.write_to(&mut cursor, format).unwrap();
+        cursor.into_inner()
+    }
 
     #[test]
     fn validates_png_payloads() {
+        let png = encoded_fixture(::image::ImageFormat::Png);
         let body = serde_json::json!({
-            "data": [{"b64_json": STANDARD.encode(PNG)}]
+            "data": [{"b64_json": STANDARD.encode(&png)}]
         });
         let images =
             decode_images(&serde_json::to_vec(&body).unwrap(), 1, OutputFormat::Png).unwrap();
-        assert_eq!(images, vec![PNG.to_vec()]);
+        assert_eq!(images, vec![png]);
     }
 
     #[test]
@@ -159,18 +221,48 @@ mod tests {
     }
 
     #[test]
-    fn validates_jpeg_and_webp_containers() {
-        assert!(matches_format(
-            &[0xff, 0xd8, 0xff, 0x00, 0xff, 0xd9],
-            OutputFormat::Jpeg
-        ));
-        assert!(matches_format(
-            b"RIFF\x04\0\0\0WEBPdata",
-            OutputFormat::Webp
-        ));
-        assert!(!matches_format(
-            b"RIFF\x80\0\0\0WEBPdata",
-            OutputFormat::Webp
-        ));
+    fn rejects_truncated_image_with_valid_png_signature() {
+        let mut png = encoded_fixture(::image::ImageFormat::Png);
+        png.truncate(png.len() - 12);
+
+        let error = validate_image_bytes(png, OutputFormat::Png).unwrap_err();
+        assert_eq!(error.code, "corrupt_image");
+    }
+
+    #[test]
+    fn rejects_corrupt_compressed_image_data() {
+        let mut png = encoded_fixture(::image::ImageFormat::Png);
+        let idat = png
+            .windows(4)
+            .position(|window| window == b"IDAT")
+            .expect("PNG fixture has IDAT");
+        png[idat + 5] ^= 0xff;
+
+        let error = validate_image_bytes(png, OutputFormat::Png).unwrap_err();
+        assert_eq!(error.code, "corrupt_image");
+    }
+
+    #[test]
+    fn rejects_dimensions_above_the_decode_limit() {
+        let png = encoded_fixture_dimensions(::image::ImageFormat::Png, MAX_IMAGE_DIMENSION + 1, 1);
+
+        let error = validate_image_bytes(png, OutputFormat::Png).unwrap_err();
+        assert_eq!(error.code, "image_dimensions_too_large");
+    }
+
+    #[test]
+    fn fully_decodes_png_jpeg_and_webp() {
+        for (format, output_format) in [
+            (::image::ImageFormat::Png, OutputFormat::Png),
+            (::image::ImageFormat::Jpeg, OutputFormat::Jpeg),
+            (::image::ImageFormat::WebP, OutputFormat::Webp),
+        ] {
+            let bytes = encoded_fixture(format);
+            assert!(matches_format(&bytes, output_format));
+            assert_eq!(
+                validate_image_bytes(bytes.clone(), output_format).unwrap(),
+                bytes
+            );
+        }
     }
 }

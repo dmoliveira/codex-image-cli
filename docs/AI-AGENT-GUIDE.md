@@ -28,6 +28,15 @@ actually used. Older `gpt-image-2` Batch jobs remain recoverable.
 
 Generation defaults to one `1024x1024` PNG at `low` quality. Codex treats size and quality as best-effort hints; the API provider supports the documented parameters when explicitly selected.
 
+The required pull-request `live-image` check makes exactly one low-quality,
+1024x1024 direct API request and validates the actual generated PNG. It uses
+the `OPENAI_API_KEY` secret from the approval-protected
+`live-image-generation` GitHub Environment; API billing applies. Set up that
+environment secret with a dedicated API key. Offline fixtures prove local
+request/response handling but do not prove account access or real generation.
+To run the same check locally, use `make live-image-test`; it requires
+`OPENAI_API_KEY` and makes one billable request without retrying.
+
 For typed callers, prefer a version 1 `--request-file` JSON request. Omit its `provider` for Codex; set `"provider": "api"` in the file to opt into API billing. Keep output naming and security approvals as separate CLI flags.
 
 ```bash
