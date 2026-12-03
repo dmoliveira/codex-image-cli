@@ -79,14 +79,14 @@
       <div class="container">
         <div class="section-head">
           <p class="eyebrow">Choose your path</p>
-          <h2 id="choose-title">API billing or local Codex?</h2>
-          <p class="muted">The provider is explicit because access, entitlement, and billing are different things.</p>
+          <h2 id="choose-title">Subscription-first, API when requested</h2>
+          <p class="muted">Generation defaults to the authenticated local Codex CLI. Direct API billing is an explicit opt-in.</p>
         </div>
         <div class="grid-2">
-          <article class="card"><span class="pill">Default</span><h3>Direct Image API</h3><p>Uses <code>OPENAI_API_KEY</code> and the documented GPT Image 2 API. Supports the full generation and Batch workflow.</p><p><a href="get-started.html#api">Use the API path →</a></p></article>
-          <article class="card"><span class="pill">Explicit</span><h3>Authenticated Codex CLI</h3><p>Uses the locally authenticated Codex executable with <code>--provider codex</code>. It currently publishes one validated PNG per command.</p><p><a href="reference.html#providers">Compare providers →</a></p></article>
+          <article class="card"><span class="pill">Default</span><h3>Authenticated Codex CLI</h3><p>Uses the locally authenticated Codex executable without reading an API key or falling back to API billing. It publishes one validated PNG per command.</p><p><a href="reference.html#providers">Compare providers →</a></p></article>
+          <article class="card"><span class="pill">Opt in</span><h3>Direct Image API</h3><p>Add <code>--provider api</code> to use <code>OPENAI_API_KEY</code> and separately billed GPT Image API usage. Supports multi-image generation and Batch.</p><p><a href="get-started.html#api">Choose the API path →</a></p></article>
         </div>
-        <div class="callout danger mt-2"><span aria-hidden="true">⚠️</span><div><strong>Account reality</strong><p>ChatGPT/Codex subscriptions and API billing are separate. A key or local login does not prove entitlement, billing setup, organization verification, or model access.</p></div></div>
+        <div class="callout danger mt-2"><span aria-hidden="true">⚠️</span><div><strong>Account reality</strong><p>ChatGPT/Codex subscriptions and API billing are separate. Codex usage and limits depend on the account and are not guaranteed to be unlimited or free. A key or local login does not prove entitlement, billing setup, organization verification, or model access.</p></div></div>
       </div>
     </section>
 

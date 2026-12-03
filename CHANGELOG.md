@@ -4,6 +4,7 @@ All notable changes are documented here.
 
 ## Unreleased
 
+- Defaulted single-image `generate` to the authenticated Codex CLI subscription; direct API generation now requires `--provider api`, and Codex reports omit API cost previews.
 - Selected operation-specific GPT Image Flare models and made historical manifest runs recovery-only under their original `gpt-image-2` model.
 - Made `low` the explicit preferred quality in agent templates and certified omitted-quality direct and Batch requests.
 - Accepted the documented zero-count `validating` Batch response and persisted the confirmed Batch state instead of incorrectly marking a successful create as unknown.

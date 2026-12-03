@@ -22,21 +22,22 @@ AI tools such as OpenCode need a small, predictable image command—not a browse
 - 🤖 **Agent-ready JSON** via `ai-help --json`, `doctor --json`, and `generate --json`
 - 🧾 **One explicit generation operation** per command; no automatic retry of billable image requests
 - 📁 **Safe deterministic files** with collision protection, staged writes, and controlled `--overwrite`
-- 🔒 **Explicit providers**: direct Image API by default, authenticated Codex CLI via `--provider codex`
+- 🔒 **Subscription-first generation**: authenticated Codex CLI by default; direct Image API only with `--provider api`
 - ⏳ **Durable Batch lifecycle**: submit, inspect, retrieve, and cancel bounded API jobs without hidden retries
 - 🧭 **Manifest runs**: plan, resume, shard, and execute large asset sets with bounded direct concurrency or durable Batch children
 - 🧪 **Offline-friendly validation**: `--dry-run`, unit tests, fake-API integration tests, and a tmux E2E harness
 
 ## Important account reality ⚠️
 
-The direct Image API is the default provider and reads `OPENAI_API_KEY` only from the environment. The explicit `--provider codex` path delegates to the locally authenticated Codex CLI and validates the resulting PNG before publishing it.
+Default `generate` calls use the locally authenticated Codex CLI and validate the resulting PNG before publishing it. They do not read `OPENAI_API_KEY` or fall back to the direct API. Use `--provider api` to explicitly select direct Image API billing; that path reads `OPENAI_API_KEY` only from the environment.
 
-ChatGPT/Codex subscriptions and API billing remain separate. API access can also require billing setup and [organization verification](https://help.openai.com/en/articles/10910291-api-organization-verification).
+ChatGPT/Codex subscriptions and API billing remain separate. Codex subscription usage and limits depend on the account and are not guaranteed to be unlimited or free. API access can also require billing setup and [organization verification](https://help.openai.com/en/articles/10910291-api-organization-verification).
 
-Direct generation defaults to `gpt-image-2.6-flare`. New Batch jobs use
-`gpt-image-2.5-flare`, because GPT Image 2.6 does not support the Batch endpoint.
-The report and Batch job record expose the model used; legacy `gpt-image-2`
-jobs remain readable for recovery.
+Direct API generation uses `gpt-image-2.6-flare`; default Codex generation
+does not claim a model ID. New Batch jobs use `gpt-image-2.5-flare`, because
+GPT Image 2.6 does not support the Batch endpoint. Reports and Batch job
+records expose the model where known; legacy `gpt-image-2` jobs remain
+readable for recovery.
 
 ## Install from any terminal 🚀
 
@@ -98,9 +99,8 @@ codex-image generate \
   --dry-run \
   --json
 
-# 3. Generate through the direct Image API after the dry run looks right.
+# 3. Generate through the authenticated Codex CLI subscription by default.
 codex-image generate \
-  --provider api \
   --prompt "A warm editorial illustration of a rust-orange fox using a terminal" \
   --output-dir artifacts/design \
   --prefix fox-terminal \
@@ -110,14 +110,16 @@ codex-image generate \
   --json
 ```
 
-The dry-run JSON includes a non-binding `cost_preview`. The current models use
-token-based output pricing, so the preview is `unavailable` until actual token
-usage is returned; it does not read a key, reserve files, create a Batch job,
-or contact the network.
+The dry-run does not invoke Codex, read an API key, reserve files, create a
+Batch job, or contact the network. Codex reports omit `cost_preview` because
+subscription usage is account-dependent; omission does not mean zero usage.
+Explicit API requests include a non-binding `cost_preview`, which is
+`unavailable` for current token-priced models until actual token usage is
+returned.
 
 That writes `fox-terminal.png` after the generated PNG has passed container validation.
 
-The default API provider uses GPT Image 2.6 Flare. Use `--provider codex` for the explicit local subscription path; it currently supports one PNG per command. Use the Batch commands below for bounded asynchronous API jobs, which use GPT Image 2.5 Flare.
+When selected with `--provider api`, direct generation uses GPT Image 2.6 Flare. The default Codex provider supports one PNG per command and does not claim a specific model ID. Batch commands and manifest `run` execution remain API-only; Batch jobs use GPT Image 2.5 Flare, and manifest execution requires an exact plan approval before billable work.
 
 ## For AI agents 🤖
 
@@ -133,12 +135,12 @@ Required facts for an agent:
 | --- | --- |
 | Prompt | `--prompt TEXT` or `--prompt-file FILE` (UTF-8 file; `-`/stdin is refused) |
 | Structured request | `--request-file FILE` with versioned JSON; exclusive with generation flags |
-| Provider | Omit `--provider` for the direct Image API; use `--provider codex` for the authenticated Codex CLI subscription |
+| Provider | Omit `--provider` to use the authenticated Codex CLI subscription; use `--provider api` to opt into direct Image API billing |
 | Capabilities | `codex-image ai-help --json` returns supported, best-effort, and unsupported fields per provider |
 | Output directory | Create it first; it must be non-symlinked and already exist |
 | One output | `--name hero` with `--n 1` |
-| Several outputs | `--prefix hero --n 3` → `hero-01.png` … `hero-03.png` |
-| No-cost planning | Add `--dry-run --json`; it validates endpoint/output safety without reading a key, writing the ledger, reserving files, or opening a network connection, and may include a non-binding output-cost preview |
+| Several outputs | `--provider api --prefix hero --n 3` → `hero-01.png` … `hero-03.png` |
+| Dry-run planning | Add `--dry-run --json`; it validates output safety without invoking Codex or opening a network connection. Only direct API dry-runs return an output-cost preview; its absence on Codex is not a zero-usage estimate. |
 | Result parsing | Use `--json`; stdout contains exactly one JSON document |
 
 Read the full [AI agent guide](docs/AI-AGENT-GUIDE.md) and [JSON/exit-code contract](docs/API-CONTRACT.md).
@@ -153,19 +155,20 @@ codex-image generate --prompt <TEXT> [OPTIONS]
 | --- | --- | --- |
 | `--prompt TEXT` | required* | Prompt text. Use a UTF-8 `--prompt-file FILE` up to 256 KiB for long local prompts. |
 | `--request-file FILE` | — | Version 1 JSON generation request; cannot be combined with generation-setting flags. |
-| `--n COUNT` | `1` | 1–4 images in one request. |
+| `--provider` | `codex` | Omit it for the authenticated Codex CLI subscription; use `api` to opt into separately billed direct API usage. |
+| `--n COUNT` | `1` | Codex supports one image; the direct API supports 1–4. |
 | `--output-dir DIR` | `.` | Existing, non-symlink directory. The CLI never creates it implicitly. |
 | `--name STEM` | — | Exact safe stem for one image only: `hero` → `hero.png`. |
 | `--prefix STEM` | `codex-image` | Safe stem for one/many images: `hero` + 3 → `hero-01.png` … |
-| `--format` | `png` | `png`, `jpeg`, or `webp`; response container is verified. |
-| `--size` | `1024x1024` | `auto` or `WIDTHxHEIGHT` within current GPT Image constraints. Resolutions above `2560x1440` are experimental for GPT Image 2.5. |
-| `--quality` | `low` | `low`, `medium`, `high`, `xhigh`, `max`, or `auto`; `high`, `xhigh`, and `max` require `--confirm-high-quality`. |
-| `--background` | `auto` | `auto` or `opaque`; transparent output is not currently exposed by this CLI. |
-| `--compression` | — | 0–100 for JPEG/WebP only. |
-| `--moderation` | `auto` | `auto` or `low`, following the documented API option. |
+| `--format` | `png` | Codex supports PNG; the direct API also supports JPEG/WebP. Response container is verified. |
+| `--size` | `1024x1024` | Codex treats this as a best-effort hint; the direct API accepts `auto` or `WIDTHxHEIGHT` within current GPT Image constraints. |
+| `--quality` | `low` | Codex treats supported quality as a best-effort hint; the direct API supports `low`, `medium`, `high`, `xhigh`, `max`, or `auto`. High-quality requests require `--confirm-high-quality` where supported. |
+| `--background` | `auto` | Direct API supports `auto` or `opaque`; Codex supports only `auto`. Transparent output is not exposed. |
+| `--compression` | — | Direct API only; 0–100 for JPEG/WebP. |
+| `--moderation` | `auto` | Direct API supports `auto` or `low`; Codex supports only `auto`. |
 | `--overwrite` | off | Atomically exchanges a regular target, then validates that the displaced identity matches preflight. A mismatch is never called success; successful replacements retain a private backup listed in `retained_artifacts`. |
 | `--timeout-seconds` | `180` | 1–300 seconds, one request only. |
-| `--dry-run` | off | Validates endpoint policy and output targets without key read, ledger write, file reservation, DNS, proxy, or HTTP request. Its non-binding cost preview is unavailable for current token-priced models. High, xhigh, and max quality may be planned without `--confirm-high-quality`. |
+| `--dry-run` | off | Validates output targets without invoking Codex or making network requests. For API, it also validates endpoint policy and may return a non-binding cost preview. Codex omits `cost_preview`; omission does not mean zero subscription usage. High, xhigh, and max quality may be planned without `--confirm-high-quality`. |
 | `--json` | off | Stable JSON schema on stdout; diagnostics are not mixed in. |
 
 `*` Exactly one of `--prompt` and `--prompt-file` is required.
@@ -178,7 +181,6 @@ Use a request file when an agent already has typed parameters:
 {
   "schema_version": 1,
   "prompt": "A warm editorial illustration of a rust-orange fox using a terminal",
-  "provider": "codex",
   "size": "1024x1024",
   "quality": "medium"
 }
@@ -194,6 +196,7 @@ codex-image generate \
 ```
 
 The file cannot authorize overwrites, custom endpoints, API-key destinations, or insecure HTTP. Use CLI flags for those explicit trust decisions.
+Omitting `provider` uses Codex. To opt into API billing with a request file, set `"provider": "api"` in the JSON; the `--request-file` option cannot be combined with `--provider`.
 
 ### Batch lifecycle
 
@@ -315,7 +318,7 @@ codex-image cost --from 2026-08-01 --to 2026-08-08 --day-by-day --per-request --
 
 Reports separate live and Batch requests and show priced, unpriced, pending-known, and unknown outcomes plus `estimate_coverage` (`complete` or `partial`). Amounts are local USD estimates from returned token usage and the versioned GPT Image token-rate snapshot; OpenAI billing records remain authoritative. Missing usage and compatible custom/loopback origins are recorded but unpriced. The append-only ledger defaults to `XDG_STATE_HOME/codex-image/costs.jsonl`, with documented fallbacks in [the API contract](docs/API-CONTRACT.md).
 
-Before spending, parse `cost_preview` from `generate --dry-run --json` or `batch submit --dry-run --json`. The historical GPT Image 2 per-image table is retained for old job records, but the current 2.6/2.5 models are token-priced and this CLI does not predict their output-token counts; their preflight estimate is therefore `unavailable`, not zero. The preview explicitly excludes input charges where an estimate is available. Treat it as a planning signal, not a quote or billing record.
+Before direct API usage, parse `cost_preview` from `generate --provider api --dry-run --json` or `batch submit --provider api --dry-run --json`. Codex subscription usage is account-dependent and has no local dollar estimate; absence of `cost_preview` does not mean zero usage. The historical GPT Image 2 per-image table is retained for old job records, but current API models are token-priced and this CLI does not predict their output-token counts; their preflight estimate is therefore `unavailable`, not zero. Treat any preview as a planning signal, not a quote or billing record.
 
 ## Cost and failure safety 🧯
 
@@ -324,17 +327,17 @@ Before spending, parse `cost_preview` from `generate --dry-run --json` or `batch
 | Code | Status | Meaning |
 | ---: | --- | --- |
 | 0 | `success` / `dry_run` | All requested outputs were published, or no-op planning succeeded. |
-| 2 | `usage_error` | Local flags, prompt, key presence, or endpoint policy need correction. |
+| 2 | `usage_error` | Fix local flags or prompt; for `--provider api`, check key presence and endpoint policy. |
 | 3 | `preflight_error` | Output directory/path reservation failed; no POST was attempted. |
 | 4 | `api_rejected` | A definitive 4xx API response arrived. |
-| 5 | `outcome_indeterminate` | Transport/redirect/5xx failure; the POST may have been processed. **Do not retry automatically.** |
-| 6 | `invalid_success_response` | A 2xx response could not safely produce files. **Do not retry automatically.** |
+| 5 | `outcome_indeterminate` | The operation may have completed; for API, the POST may have been processed. **Do not retry automatically.** |
+| 6 | `invalid_success_response` | A successful provider result could not safely produce files. **Do not retry automatically.** |
 | 7 | `output_commit_failed` | Valid returned data could not be completely published. **Do not retry automatically.** |
 | 8 | `batch_not_ready` | A Batch job is still processing or exceeded its bounded wait. Query it again later. |
 | 9 | `batch_observation_failed` | A read-only Batch status or output observation failed; retrying the observation is safe. |
 | 10 | `batch_failed` | A Batch reached a failed or expired terminal state, or its output expired; inspect its error/output file before deciding what to do next. |
 
-For codes 5–7, check API activity and inspect any `possibly_modified_paths` in JSON before deciding what to do next. Successful overwrites expose private backup paths in `retained_artifacts`; error paths retain only private transaction artifacts rather than performing unsafe pathname cleanup. Batch submission and cancellation outcomes are also never automatically retried. See [the complete contract](docs/API-CONTRACT.md).
+For codes 5–7, do not retry; inspect the reported provider and any `possibly_modified_paths`, and check API activity or account usage as applicable. Successful overwrites expose private backup paths in `retained_artifacts`; error paths retain only private transaction artifacts rather than performing unsafe pathname cleanup. Batch submission and cancellation outcomes are also never automatically retried. See [the complete contract](docs/API-CONTRACT.md).
 
 ## Quality checks ✅
 

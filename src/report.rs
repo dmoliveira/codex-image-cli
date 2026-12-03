@@ -236,7 +236,7 @@ impl RunReport {
         image_count: u8,
         outputs: Vec<PathBuf>,
         provider: Provider,
-        cost_preview: CostPreview,
+        cost_preview: Option<CostPreview>,
     ) -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
@@ -254,7 +254,7 @@ impl RunReport {
             outputs: path_strings(&outputs),
             retained_artifacts: Vec::new(),
             possibly_modified_paths: Vec::new(),
-            cost_preview: Some(cost_preview),
+            cost_preview,
             error: None,
         }
     }
@@ -266,7 +266,7 @@ impl RunReport {
         request_id: Option<String>,
         http_status: Option<u16>,
         provider: Provider,
-        cost_preview: CostPreview,
+        cost_preview: Option<CostPreview>,
     ) -> Self {
         Self {
             schema_version: SCHEMA_VERSION,
@@ -286,7 +286,7 @@ impl RunReport {
             outputs: path_strings(&outputs),
             retained_artifacts: path_strings(&retained_artifacts),
             possibly_modified_paths: Vec::new(),
-            cost_preview: Some(cost_preview),
+            cost_preview,
             error: None,
         }
     }

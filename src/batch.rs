@@ -394,6 +394,7 @@ pub fn submit(args: &BatchSubmitArgs) -> Result<BatchReport, BatchFailure> {
         .generation
         .resolve_request_file()
         .map_err(|error| failure(error, "batch.submit", None))?;
+    require_api_provider(&generation).map_err(|error| failure(error, "batch.submit", None))?;
     let prompt = generation
         .read_prompt()
         .map_err(|error| failure(error, "batch.submit", None))?;
@@ -406,8 +407,6 @@ pub fn submit(args: &BatchSubmitArgs) -> Result<BatchReport, BatchFailure> {
             .validate_batch(&prompt)
             .map_err(|error| failure(error, "batch.submit", None))?;
     }
-    require_api_provider(&generation).map_err(|error| failure(error, "batch.submit", None))?;
-
     let output_names = derive_file_names(
         generation.n,
         generation.name.as_deref(),
@@ -441,6 +440,7 @@ pub fn submit_manifest(
         ));
     }
     let mut generation = generation.clone();
+    require_api_provider(&generation).map_err(|error| failure(error, "batch.submit", None))?;
     generation.n = assets.len() as u8;
     generation.prompt = Some(assets[0].prompt.clone());
     generation.prompt_file = None;
@@ -456,7 +456,6 @@ pub fn submit_manifest(
             .validate(&asset.prompt)
             .map_err(|error| failure(error, "batch.submit", None))?;
     }
-    require_api_provider(&generation).map_err(|error| failure(error, "batch.submit", None))?;
     let inputs = assets
         .iter()
         .map(|asset| BatchAssetInput {
@@ -519,7 +518,7 @@ pub fn prepare_manifest(
         job_id,
         state_path: job_file.to_string_lossy().into_owned(),
         state: JobState::Prepared,
-        provider: generation.provider,
+        provider: generation.selected_provider(),
         model: BATCH_MODEL.to_owned(),
         api_base_url: generation.api_base_url.clone(),
         output_dir: output_dir.to_string_lossy().into_owned(),
@@ -737,7 +736,7 @@ fn submit_prepared(
         job_id: job_id.clone(),
         state_path: job_file.to_string_lossy().into_owned(),
         state: JobState::Prepared,
-        provider: generation.provider,
+        provider: generation.selected_provider(),
         model: BATCH_MODEL.to_owned(),
         api_base_url: generation.api_base_url.clone(),
         output_dir: output_dir.to_string_lossy().into_owned(),
@@ -2761,10 +2760,10 @@ fn build_batch_input(
 }
 
 fn require_api_provider(args: &GenerateArgs) -> Result<(), AppError> {
-    if args.provider != Provider::Api {
+    if args.selected_provider() != Provider::Api {
         return Err(AppError::usage(
             "batch_provider_unsupported",
-            "Batch commands require --provider api. Codex subscription generation is a separate explicit path and is not silently translated to Batch.",
+            "Batch commands require --provider api. The default generate provider is Codex and does not support Batch.",
         ));
     }
     Ok(())

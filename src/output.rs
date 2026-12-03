@@ -606,7 +606,7 @@ mod secure {
             let Some(file) = entry.stage.file.as_mut() else {
                 return Err(AppError::output_commit(
                     "missing_staged_output",
-                    "A staged output was unexpectedly unavailable. The image request may have been billed; no success was reported.",
+                    "A staged output was unexpectedly unavailable. The image operation may have completed or consumed usage; no success was reported.",
                 ));
             };
             let expected_sha256 = sha256_hex(image);
@@ -617,7 +617,7 @@ mod secure {
             {
                 return Err(AppError::output_commit(
                     "output_staging_failed",
-                    "The returned image could not be staged securely. The image request may have been billed; no success was reported.",
+                    "The returned image could not be staged securely. The image operation may have completed or consumed usage; no success was reported.",
                 ));
             }
             entry.stage.file.take();
@@ -683,7 +683,7 @@ mod secure {
             .map_err(|_| {
                 AppError::output_commit(
                     "output_target_changed",
-                    "An output target appeared before atomic no-clobber publication. No success was reported; the image request may have been billed.",
+                    "An output target appeared before atomic no-clobber publication. No success was reported; the image operation may have completed or consumed usage.",
                 )
             })?;
             self.entries[index].publication_attempted = true;
@@ -697,7 +697,7 @@ mod secure {
             } else {
                 Err(AppError::output_commit(
                     "output_target_changed",
-                    "An output target changed during publication. No success was reported; the image request may have been billed.",
+                    "An output target changed during publication. No success was reported; the image operation may have completed or consumed usage.",
                 ))
             }
         }
@@ -736,7 +736,7 @@ mod secure {
                 exchange_names(self.directory.directory(), &stage_name, &final_name).map_err(|_| {
                     AppError::output_commit(
                         "output_publish_failed",
-                        "A staged output could not be published atomically. The image request may have been billed; no success was reported.",
+                        "A staged output could not be published atomically. The image operation may have completed or consumed usage; no success was reported.",
                     )
                 })?;
                 self.entries[index].publication_attempted = true;
@@ -766,7 +766,7 @@ mod secure {
             rename_no_replace(self.directory.directory(), &stage_name, &final_name).map_err(|_| {
                 AppError::output_commit(
                     "output_target_changed",
-                    "A previously absent output target appeared before publication. No success was reported; the image request may have been billed.",
+                    "A previously absent output target appeared before publication. No success was reported; the image operation may have completed or consumed usage.",
                 )
             })?;
             self.entries[index].publication_attempted = true;
@@ -780,7 +780,7 @@ mod secure {
             } else {
                 Err(AppError::output_commit(
                     "output_target_changed",
-                    "An overwrite target changed during publication. No success was reported; the image request may have been billed.",
+                    "An overwrite target changed during publication. No success was reported; the image operation may have completed or consumed usage.",
                 ))
             }
         }

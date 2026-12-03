@@ -6,7 +6,7 @@ This document describes the stable behavior of version 4 JSON reports for synchr
 
 With `--json`, the CLI writes exactly one JSON object and a newline to stdout. Ordinary application errors do not write to stderr in JSON mode. Reports never include an API key, authorization header, prompt body, server body, or base64 image data.
 
-Every generation report includes:
+Successful generation reports and errors after provider selection identify the provider; failures before routing may omit it. The following is an example of an explicit direct API generation report. API generation includes a `cost_preview`; Codex generation omits that field because the CLI cannot estimate account-specific subscription usage.
 
 ```json
 {
@@ -54,9 +54,11 @@ Failure reports add:
 
 `outputs` is populated only after all requested files are published. `retained_artifacts` lists private backups deliberately retained after a successful overwrite; they are not automatically unlinked because a pathname-only cleanup can race a competing writer. `possibly_modified_paths` lists outputs/private artifacts that need inspection after a failure. The CLI never calls a multi-file result successful after a partial publication.
 
-`cost_preview` is a non-binding preflight estimate of image-output charges. Its `scope` is always `output_only` and `total_cost_status` is always `unknown`. It is included in dry-run, successful generation, and Batch lifecycle reports after request validation. The current `gpt-image-2.6-flare` and `gpt-image-2.5-flare` models are token-priced; this CLI does not predict their output-token counts, so previews are `unavailable` with reason `model_output_token_estimate_unavailable`. The historical GPT Image 2 per-image output table remains available only for legacy job reporting. Prompt text and input-image charges are excluded rather than guessed. An unavailable preview is not a safety failure and does not imply zero cost.
+`request.attempted` indicates that the selected provider operation was started: for API it means the generation POST may have been sent, and for Codex it means the local Codex process was invoked. It is false for dry runs and local failures before provider invocation.
 
-`generate --dry-run` and `batch submit --dry-run` validate endpoint policy and inspect output-directory/target safety without reading a key, writing the ledger, creating stages/job files, or using the network. `--quality high`, `xhigh`, or `max` still requires confirmation for a billable request, but dry-run may plan them without `--confirm-high-quality`.
+`cost_preview` is a non-binding preflight estimate of direct API image-output charges. Its `scope` is always `output_only` and `total_cost_status` is always `unknown`. It is included in explicit API dry-run, successful generation, and Batch lifecycle reports after request validation. The current `gpt-image-2.6-flare` and `gpt-image-2.5-flare` API models are token-priced; this CLI does not predict their output-token counts, so previews are `unavailable` with reason `model_output_token_estimate_unavailable`. Codex reports omit `cost_preview`: account-specific subscription usage is not priced by the CLI, and the field's absence does not mean zero usage or unlimited entitlement. The historical GPT Image 2 per-image output table remains available only for legacy job reporting. Prompt text and input-image charges are excluded rather than guessed. An unavailable preview is not a safety failure and does not imply zero cost.
+
+`generate --dry-run` validates output-directory/target safety without invoking Codex, reading a key, writing the ledger, or using the network; with `--provider api`, it also validates endpoint policy. `batch submit --dry-run` requires `--provider api` and validates Batch endpoint policy and output safety without reading a key, creating a job file, or using the network. Non-dry-run `generate` at `high`, `xhigh`, or `max` quality requires `--confirm-high-quality`; dry-run may plan these settings without confirmation.
 
 Batch reports add `operation`, job/remote IDs, `remote_status`, `request_counts`, `next_action`, and the same `outputs`, `retained_artifacts`, and `possibly_modified_paths` fields. `batch submit` uploads bounded JSONL input and creates a 24-hour Batch job with output retention configured for 30 days. A newly created Batch may validly report `status: "validating"` with zero request counts while the service parses the input; the client preserves that state and validates counts again once processing begins. `batch status` performs one read and exposes the latest completed/failed/total counts, `batch retrieve` can poll with `--wait` and a bounded `--max-wait-seconds`, `batch cancel` sends one cancellation request, and `batch recover` resumes only a confirmed-safe local state or attaches a manually reconciled remote ID after a read-only verification. Batch is API-only, locally limited to 8 image requests, and its job record never stores the prompt, API key, or image bytes. Remote POST outcomes are never automatically retried. Custom HTTPS and loopback endpoint approvals must be repeated explicitly on each operation; editable job records never grant credential-destination approval.
 
@@ -102,7 +104,7 @@ The report uses cost schema version 2, separates live and Batch totals, and incl
 }
 ```
 
-`request.provider` is `api` or `codex`. `request.model` is present only when the provider guarantees the model: direct API generation uses `gpt-image-2.6-flare`, new Batch submissions use `gpt-image-2.5-flare`, and Codex's built-in image model is intentionally not claimed. Existing Batch job reports retain the model recorded in that job file. `http.status` is present only for API responses. Codex process failures may add `process_exit_code`, `process_timed_out`, `diagnostics_bytes`, and `diagnostics_truncated` to `error`.
+`request.provider`, when present, is `api` or `codex`. `request.model` is present only when the provider guarantees the model: direct API generation uses `gpt-image-2.6-flare`, new Batch submissions use `gpt-image-2.5-flare`, and Codex's built-in image model is intentionally not claimed. Existing Batch job reports retain the model recorded in that job file. `http.status` is present only for API responses. Codex process failures may add `process_exit_code`, `process_timed_out`, `diagnostics_bytes`, and `diagnostics_truncated` to `error`.
 
 A cancelled Batch without an output file is a successful terminal observation with `status: "cancelled"` and an empty `outputs` array. If a cancelled Batch has an output file, retrieval uses the same all-or-nothing result validation as other Batch outputs; partial JSONL results are not published.
 
@@ -110,14 +112,14 @@ Terminal `failed` or `expired` Batches are also retrieved when `output_file_id` 
 
 ## Exit codes
 
-| Code | Status | API request attempted? | Agent behavior |
+| Code | Status | Provider operation attempted? | Agent behavior |
 | ---: | --- | --- | --- |
 | 0 | `success` / `dry_run` | yes / no | Consume outputs or planned paths. |
-| 2 | `usage_error` | no | Fix flags, prompt, local key presence, or endpoint policy. |
+| 2 | `usage_error` | no | Fix flags or prompt; when using `--provider api`, check key presence and endpoint policy. |
 | 3 | `preflight_error` | no | Fix directory, symlink, collision, permission, or reservation issue. |
-| 4 | `api_rejected` | yes | Inspect the safe HTTP/request ID information; change input/config if appropriate. |
-| 5 | `outcome_indeterminate` | possibly | Do **not** auto-retry; the POST may have been processed/billed. |
-| 6 | `invalid_success_response` | yes | Do **not** auto-retry; 2xx data was unsafe/malformed/oversized. |
+| 4 | `api_rejected` | yes (API only) | Inspect the safe HTTP/request ID information; change input/config if appropriate. |
+| 5 | `outcome_indeterminate` | possibly | Do **not** auto-retry; the operation may have completed or consumed usage. API POSTs may have been processed/billed. |
+| 6 | `invalid_success_response` | yes | Do **not** auto-retry; provider output was unsafe, malformed, or oversized. |
 | 7 | `output_commit_failed` | yes | Do **not** auto-retry; inspect paths and determine whether output is recoverable. |
 | 8 | `batch_not_ready` | read-only | The Batch is still processing or the bounded wait elapsed; query it again later. |
 | 9 | `batch_observation_failed` | read-only | A Batch read failed; retrying the observation is safe. |
@@ -127,21 +129,22 @@ A redirect is refused without forwarding credentials, but it is classified as co
 
 ## GPT Image model compatibility
 
-The CLI uses separate documented model IDs because the latest model does not support every transport:
+The direct API uses separate documented model IDs because the latest model does not support every transport. Default Codex generation uses the local Codex image capability and does not claim a model ID:
 
 | Operation | Model | Documented support |
 | --- | --- | --- |
-| `generate`, `run direct` | `gpt-image-2.6-flare` | `POST /v1/images/generations`; Batch unsupported |
+| `generate` (default provider) | Codex model unspecified | Authenticated Codex CLI subscription; one PNG per command |
+| `generate --provider api`, `run direct` | `gpt-image-2.6-flare` | `POST /v1/images/generations`; Batch unsupported |
 | `batch submit`, `run batch` | `gpt-image-2.5-flare` | `POST /v1/images/generations` and Batch |
 | Existing Batch job recovery | Persisted job model, including legacy `gpt-image-2` | Read/recover only; new submissions use 2.5 Flare |
 
-`ai-help --json` exposes this matrix. The CLI sends one documented Image API `POST /v1/images/generations` request with:
+`ai-help --json` exposes this matrix. The direct API sends one documented Image API `POST /v1/images/generations` request with:
 
 | Field | Local contract |
 | --- | --- |
 | `model` | fixed by operation: `gpt-image-2.6-flare` for direct generation, `gpt-image-2.5-flare` for Batch |
 | `prompt` | non-empty, ≤32,000 Unicode scalar values; prompt files are bounded to 256 KiB before decoding |
-| `n` | 1–4 for `generate`; 1–8 for `batch submit` |
+| `n` | 1 for default Codex `generate`; 1–4 for `generate --provider api`; 1–8 for `batch submit` |
 | `size` | `1024x1024` by default, or `auto`/dimensions meeting current GPT Image 2.5/2.6 16px/edge/ratio/pixel constraints; >`2560x1440` is experimental for 2.5 |
 | `quality` | `low`, `medium`, `high`, `xhigh`, `max`, `auto`; `high`, `xhigh`, and `max` require `--confirm-high-quality` |
 | `background` | `auto` or `opaque`; transparent output is not exposed by this CLI |
@@ -159,11 +162,12 @@ Run output directories must already exist as regular non-symlink directories, co
 
 ## Provider/credential policy
 
-- Default provider: the direct Image API, using `OPENAI_API_KEY` from the environment.
-- The Codex provider is explicit with `--provider codex`; it currently supports one PNG per command and validates the generated bytes before publication.
+- Default `generate` provider: the authenticated Codex CLI subscription. It currently supports one PNG per command and validates the generated bytes before publication; Codex account usage and limits are not verified or estimated locally.
+- The direct Image API is opt-in with `--provider api`, using `OPENAI_API_KEY` from the environment.
 - Batch commands require `--provider api` and use the durable lifecycle described above.
+- Manifest `run direct` and `run batch` are API-only and require the exact approved plan before billable execution.
 
-`ai-help --json` exposes the provider capability matrix. The Codex provider accepts one PNG request and treats `size` and `quality` as best-effort hints. It rejects compression, non-auto background, and non-auto moderation before starting Codex. The API provider supports the full parameter set below.
+`ai-help --json` exposes the provider capability matrix. The default Codex provider accepts one PNG request and treats `size` and `quality` as best-effort hints. It rejects compression, non-auto background, and non-auto moderation before starting Codex. The API provider supports the full parameter set below.
 
 - Default origin: `https://api.openai.com/v1`.
 - API keys come only from `OPENAI_API_KEY` when `--provider api` is selected.
@@ -187,4 +191,4 @@ Custom endpoint approval is an explicit trust decision, not a statement of OpenA
 
 ## Secure output-platform support
 
-Synchronous `generate` currently supports macOS and Linux. Those builds pin every output-directory component with descriptor-relative `openat` operations, reject symlinks, preflight-check final targets, reserve private stages before the billable POST, and use atomic no-clobber/exchange publication with identity checks. Batch output reservation happens during retrieval after remote work may have been billed, but uses the same atomic publication protections. Private stages/backups are retained rather than automatically deleted when a name could have been concurrently replaced. On other platforms the CLI fails closed with `secure_output_transactions_unsupported` before the API request; `--dry-run` remains available.
+Synchronous `generate` currently supports macOS and Linux. Those builds pin every output-directory component with descriptor-relative `openat` operations, reject symlinks, preflight-check final targets, and reserve private stages before invoking the provider (before the billable POST for API), then use atomic no-clobber/exchange publication with identity checks. Batch output reservation happens during retrieval after remote work may have been billed, but uses the same atomic publication protections. Private stages/backups are retained rather than automatically deleted when a name could have been concurrently replaced. On other platforms the CLI fails closed with `secure_output_transactions_unsupported` before invoking the provider; `--dry-run` remains available.

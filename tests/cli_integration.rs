@@ -1031,8 +1031,6 @@ fn codex_provider_uses_fake_structured_request_without_api_key() {
         .env("OPENAI_API_KEY", "must-not-reach-codex")
         .args([
             "generate",
-            "--provider",
-            "codex",
             "--prompt",
             "quoted \"prompt\"\n日本語",
             "--output-dir",
@@ -1052,6 +1050,8 @@ fn codex_provider_uses_fake_structured_request_without_api_key() {
     assert!(output.status.success(), "{output:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["request"]["provider"], "codex");
+    assert!(report["request"].get("model").is_none());
+    assert!(report.get("cost_preview").is_none());
     assert!(report["http"].get("status").is_none());
     assert_eq!(
         fs::read(output_dir.path().join("fox.png")).unwrap(),
@@ -1092,6 +1092,40 @@ fn request_file_resolves_structured_generation_parameters() {
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["request"]["provider"], "api");
     assert_eq!(report["request"]["model"], "gpt-image-2.6-flare");
+}
+
+#[test]
+fn request_file_without_provider_uses_codex_default() {
+    let directory = safe_tempdir();
+    let request_file = directory.path().join("request.json");
+    fs::write(
+        &request_file,
+        r#"{"schema_version":1,"prompt":"subscription default"}"#,
+    )
+    .unwrap();
+
+    let output = command()
+        .env_remove("OPENAI_API_KEY")
+        .args([
+            "generate",
+            "--request-file",
+            request_file.to_str().unwrap(),
+            "--output-dir",
+            directory.path().to_str().unwrap(),
+            "--name",
+            "request",
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["request"]["provider"], "codex");
+    assert!(report["request"].get("model").is_none());
+    assert!(report.get("cost_preview").is_none());
+    assert!(!directory.path().join("request.png").exists());
 }
 
 #[test]
@@ -1284,6 +1318,7 @@ fn dry_run_does_not_connect_or_require_a_key() {
     assert!(output.status.success());
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["status"], "dry_run");
+    assert_eq!(report["request"]["provider"], "api");
     assert_eq!(report["request"]["attempted"], false);
     assert_eq!(report["cost_preview"]["status"], "unavailable");
     assert_eq!(report["cost_preview"]["reason"], "custom_endpoint_unpriced");
@@ -1304,6 +1339,8 @@ fn canonical_dry_run_includes_non_binding_output_cost_preview() {
         .env_remove("OPENAI_API_KEY")
         .args([
             "generate",
+            "--provider",
+            "api",
             "--prompt",
             "estimate this",
             "--output-dir",
@@ -1337,6 +1374,8 @@ fn canonical_dry_run_includes_non_binding_output_cost_preview() {
         .env_remove("OPENAI_API_KEY")
         .args([
             "generate",
+            "--provider",
+            "api",
             "--prompt",
             "estimate this",
             "--output-dir",
@@ -1363,6 +1402,8 @@ fn dry_run_rejects_invalid_endpoint_and_output_plan_without_a_key() {
         .env_remove("OPENAI_API_KEY")
         .args([
             "generate",
+            "--provider",
+            "api",
             "--prompt",
             "invalid endpoint",
             "--output-dir",
@@ -1386,6 +1427,8 @@ fn dry_run_rejects_invalid_endpoint_and_output_plan_without_a_key() {
         .env_remove("OPENAI_API_KEY")
         .args([
             "generate",
+            "--provider",
+            "api",
             "--prompt",
             "planned collision",
             "--output-dir",
@@ -1418,6 +1461,8 @@ fn batch_dry_run_rejects_output_collision_without_creating_a_job() {
         .args([
             "batch",
             "submit",
+            "--provider",
+            "api",
             "--prompt",
             "planned batch collision",
             "--output-dir",
@@ -1439,12 +1484,48 @@ fn batch_dry_run_rejects_output_collision_without_creating_a_job() {
 }
 
 #[test]
+fn batch_submit_requires_explicit_api_provider() {
+    let directory = safe_tempdir();
+    let output_dir = directory.path().join("images");
+    fs::create_dir(&output_dir).unwrap();
+    let job_file = directory.path().join("implicit-batch-job.json");
+
+    let output = command()
+        .env_remove("OPENAI_API_KEY")
+        .args([
+            "batch",
+            "submit",
+            "--prompt",
+            "do not submit without explicit API selection",
+            "--n",
+            "2",
+            "--output-dir",
+            output_dir.to_str().unwrap(),
+            "--name",
+            "implicit",
+            "--job-file",
+            job_file.to_str().unwrap(),
+            "--dry-run",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["error"]["code"], "batch_provider_unsupported");
+    assert!(!job_file.exists());
+}
+
+#[test]
 fn high_quality_dry_run_reports_unknown_token_cost_without_confirmation() {
     let directory = safe_tempdir();
     let output = command()
         .env_remove("OPENAI_API_KEY")
         .args([
             "generate",
+            "--provider",
+            "api",
             "--prompt",
             "high quality plan",
             "--output-dir",
@@ -1463,6 +1544,7 @@ fn high_quality_dry_run_reports_unknown_token_cost_without_confirmation() {
     assert!(output.status.success(), "{output:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["status"], "dry_run");
+    assert_eq!(report["request"]["provider"], "api");
     assert_eq!(report["cost_preview"]["status"], "unavailable");
     assert_eq!(
         report["cost_preview"]["reason"],
@@ -1746,8 +1828,28 @@ fn ai_help_reports_operation_specific_models_and_quality_support() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     let help: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(help["required"]["environment"]
+        .as_str()
+        .unwrap()
+        .contains("Codex CLI for default generation"));
+    assert!(help["safe_template"]
+        .as_str()
+        .unwrap()
+        .contains("generate --prompt"));
+    assert!(!help["safe_template"]
+        .as_str()
+        .unwrap()
+        .contains("--provider api"));
+    assert!(help["batch_template"]
+        .as_str()
+        .unwrap()
+        .contains("--provider api"));
     let models = help["model_capabilities"].as_array().unwrap();
     assert_eq!(models[0]["model"], "gpt-image-2.6-flare");
+    assert!(models[0]["default_for"]
+        .as_array()
+        .unwrap()
+        .contains(&Value::String("generate --provider api".to_owned())));
     assert!(models[0]["unsupported_endpoints"]
         .as_array()
         .unwrap()
@@ -2548,6 +2650,8 @@ fn batch_rejects_more_than_the_local_image_limit_before_network() {
         .args([
             "batch",
             "submit",
+            "--provider",
+            "api",
             "--prompt",
             "too many",
             "--output-dir",
@@ -2579,6 +2683,7 @@ fn batch_request_file_resolves_during_dry_run_without_a_key() {
         serde_json::json!({
             "schema_version": 1,
             "prompt": "batch request file",
+            "provider": "api",
             "n": 2,
             "format": "png",
             "size": "1024x1024",
@@ -4070,7 +4175,7 @@ fn legacy_batch_run_observes_only_child_with_parent_model() {
     };
     let generation = codex_image_cli::cli::GenerateArgs {
         request_file: None,
-        provider: codex_image_cli::cli::Provider::Api,
+        provider: Some(codex_image_cli::cli::Provider::Api),
         prompt: Some("legacy asset".to_owned()),
         prompt_file: None,
         n: 1,

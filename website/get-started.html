@@ -24,16 +24,16 @@
       <pre><code>codex-image --help</code></pre>
 
       <h2 id="api">2. Choose a provider</h2>
-      <p>The default is the direct Image API. Put the key in the environment only:</p>
+      <p>By default, <code>generate</code> uses the authenticated local Codex CLI. It does not read <code>OPENAI_API_KEY</code> or fall back to API billing. Codex subscription usage and limits depend on the account; they are not guaranteed to be unlimited or free.</p>
+      <p>To opt into separately billed direct API usage, set the key in the environment and add <code>--provider api</code>:</p>
       <pre><code>export OPENAI_API_KEY="..."
 codex-image doctor --json</code></pre>
-      <p>Use <code>--provider codex</code> only when you intentionally want the locally authenticated Codex CLI path. A local login does not prove API entitlement.</p>
+      <p>A local Codex login does not prove subscription entitlement, and an API key does not prove billing or organization verification.</p>
 
       <h2 id="dry-run">3. Dry-run first</h2>
       <p>Create the output directory yourself. It must already exist and contain no symlinked path components.</p>
       <pre><code>mkdir -p artifacts/design
 codex-image generate \
-  --provider api \
   --prompt "A warm editorial fox using a terminal" \
   --output-dir artifacts/design \
   --prefix fox-terminal \
@@ -41,17 +41,17 @@ codex-image generate \
   --size 1024x1024 \
   --quality low \
   --dry-run --json</code></pre>
-      <p>The dry run reads no key, reserves no files, and opens no network connection.</p>
+      <p>The default dry run invokes no provider, reads no key, reserves no files, and opens no network connection. To plan direct API usage instead, add <code>--provider api</code>.</p>
 
       <h2 id="generate">4. Make one request</h2>
       <p>When the dry-run report looks right, remove only <code>--dry-run</code>:</p>
       <pre><code>codex-image generate \
-  --provider api \
   --prompt "A warm editorial fox using a terminal" \
   --output-dir artifacts/design \
   --prefix fox-terminal \
   --n 1 --size 1024x1024 --quality low --json</code></pre>
-      <p>The result is written only after the response decodes and matches the requested image container.</p>
+      <p>The result is written only after the provider output is validated and matches the requested image container.</p>
+      <p>For direct API generation, add <code>--provider api</code> to both commands. Batch and manifest-run execution remain API-only workflows.</p>
 
       <h2 id="next">5. Read the report</h2>
       <p>With <code>--json</code>, stdout contains exactly one JSON document. Start with <code>ok</code>, <code>status</code>, <code>exit_code</code>, <code>outputs</code>, <code>retained_artifacts</code>, and <code>possibly_modified_paths</code>.</p>
