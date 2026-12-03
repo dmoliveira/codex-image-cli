@@ -1,7 +1,7 @@
 //! The library behind the `codex-image` binary.
 //!
 //! It deliberately keeps the generation path small and explicit: validate,
-//! reserve outputs, make one billable request, validate every returned image,
+//! reserve outputs, make one provider operation, validate every returned image,
 //! then publish all files or report a truthful failure.
 
 pub mod api;
@@ -57,7 +57,7 @@ pub(crate) fn run_generate_with_preflight<F>(
 where
     F: Fn() -> Result<(), AppError>,
 {
-    let raw_provider = args.provider;
+    let raw_provider = args.selected_provider();
     let raw_count = args.n;
     let args = match args.resolve_request_file() {
         Ok(args) => args,
@@ -67,7 +67,7 @@ where
             return Err(error);
         }
     };
-    let selected_provider = args.provider;
+    let selected_provider = args.selected_provider();
     let selected_count = args.n;
     run_generate_inner(&args, &preflight).map_err(|mut error| {
         error.set_provider(selected_provider);
@@ -76,15 +76,18 @@ where
     })
 }
 
-fn request_cost_preview(args: &GenerateArgs) -> cost::CostPreview {
-    cost::preflight_preview(
+fn request_cost_preview(args: &GenerateArgs) -> Option<cost::CostPreview> {
+    if args.selected_provider() != Provider::Api {
+        return None;
+    }
+    Some(cost::preflight_preview(
         CostTransport::Live,
         MODEL,
         args.n,
         args.quality.as_api_value(),
         &args.size,
-        args.provider == Provider::Api && cost::pricing_eligible_for_base_url(&args.api_base_url),
-    )
+        cost::pricing_eligible_for_base_url(&args.api_base_url),
+    ))
 }
 
 fn run_generate_inner(
@@ -106,9 +109,10 @@ fn run_generate_inner(
 
     let planned_outputs = derive_output_paths(&args.output_dir, &file_names);
     provider::validate(args)?;
+    let selected_provider = args.selected_provider();
     let cost_preview = request_cost_preview(args);
 
-    let endpoint = if args.provider == Provider::Api {
+    let endpoint = if selected_provider == Provider::Api {
         Some(endpoint::Endpoint::authorize(
             &args.api_base_url,
             args.dangerously_allow_api_key_to.as_deref(),
@@ -122,16 +126,16 @@ fn run_generate_inner(
         return Ok(RunReport::dry_run(
             args.n,
             planned_outputs,
-            args.provider,
+            selected_provider,
             cost_preview,
         ));
     }
 
-    let api_key = if args.provider == Provider::Api {
+    let api_key = if selected_provider == Provider::Api {
         let key = env::var("OPENAI_API_KEY").map_err(|_| {
             AppError::usage(
                 "missing_api_key",
-                "OPENAI_API_KEY must be set for the default --provider api path, or select --provider codex explicitly.",
+                "OPENAI_API_KEY is required when using --provider api. The default provider is the authenticated Codex CLI.",
             )
         })?;
         api::validate_api_key(&key)?;
@@ -142,7 +146,7 @@ fn run_generate_inner(
     };
     let mut transaction = OutputTransaction::reserve(&args.output_dir, file_names, args.overwrite)?;
 
-    let (images, request_id, http_status) = match args.provider {
+    let (images, request_id, http_status) = match selected_provider {
         Provider::Api => {
             let (api_key, client) = api_key.expect("API configuration was preflighted");
             let endpoint = endpoint.expect("endpoint was preflighted for the API provider");
@@ -263,7 +267,7 @@ fn run_generate_inner(
             result.retained_artifacts,
             request_id,
             http_status,
-            args.provider,
+            selected_provider,
             cost_preview,
         )),
         Err(mut error) => {
@@ -333,7 +337,7 @@ fn generate_with_codex(prompt: &str, args: &GenerateArgs) -> Result<Vec<u8>, App
             let _ = fs::remove_file(&request_path);
             return Err(AppError::usage(
                 "codex_cli_unavailable",
-            "The explicit --provider codex path requires the authenticated `codex` CLI. Omit --provider or use --provider api for direct Image API generation.",
+            "Default generation requires the authenticated `codex` CLI. Use --provider api to select direct Image API generation.",
             ));
         }
     };

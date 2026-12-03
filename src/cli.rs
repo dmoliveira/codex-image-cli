@@ -18,7 +18,7 @@ const MAX_REQUEST_FILE_BYTES: usize = 256 * 1024;
     name = "codex-image",
     version,
     about = "Generate OpenAI GPT Image assets without interactive prompts.",
-    long_about = "A non-interactive, AI-friendly CLI. It uses GPT Image 2.6 Flare for direct Image API requests, GPT Image 2.5 Flare for Batch, or the authenticated Codex CLI with --provider codex."
+    long_about = "A non-interactive, AI-friendly CLI. It uses the authenticated Codex CLI by default; --provider api explicitly selects direct Image API billing. Batch and manifest runs use the API."
 )]
 pub struct Cli {
     /// Emit exactly one machine-readable JSON object on stdout.
@@ -141,7 +141,7 @@ pub struct RunCommonArgs {
     #[arg(long, value_enum, default_value_t = Quality::Low)]
     pub quality: Quality,
 
-    /// Confirm the approximate cost and increased usage of high-quality generation.
+    /// Confirm the provider-specific usage/cost warning for high-quality generation.
     #[arg(long)]
     pub confirm_high_quality: bool,
 
@@ -372,9 +372,9 @@ pub struct GenerateArgs {
     )]
     pub request_file: Option<PathBuf>,
 
-    /// Image backend. The direct Image API is the default; Codex is explicit.
-    #[arg(long, value_enum, default_value_t = Provider::Api)]
-    pub provider: Provider,
+    /// Image backend. Omit for Codex; `api` explicitly selects direct API billing.
+    #[arg(long, value_enum)]
+    pub provider: Option<Provider>,
 
     /// Text prompt for the image. Mutually exclusive with --prompt-file.
     #[arg(
@@ -393,7 +393,7 @@ pub struct GenerateArgs {
     )]
     pub prompt_file: Option<PathBuf>,
 
-    /// Number of images to request in one API call (1-4).
+    /// Number of images. Codex supports one; the direct Image API supports 1-4.
     #[arg(long, default_value_t = 1, value_name = "COUNT")]
     pub n: u8,
 
@@ -417,11 +417,11 @@ pub struct GenerateArgs {
     #[arg(long, default_value = "1024x1024", value_name = "SIZE")]
     pub size: String,
 
-    /// Render quality. `low` is the cost-conscious default; high, xhigh, and max require confirmation.
+    /// Render quality. `low` is the default; high, xhigh, and max require confirmation where supported.
     #[arg(long, value_enum, default_value_t = Quality::Low)]
     pub quality: Quality,
 
-    /// Confirm the approximate cost and increased usage of high-quality generation.
+    /// Confirm the provider-specific usage/cost warning for high-quality generation.
     #[arg(long)]
     pub confirm_high_quality: bool,
 
@@ -560,6 +560,10 @@ impl Moderation {
 }
 
 impl GenerateArgs {
+    pub fn selected_provider(&self) -> Provider {
+        self.provider.unwrap_or(Provider::Codex)
+    }
+
     pub fn resolve_request_file(&self) -> Result<Self, AppError> {
         let Some(path) = &self.request_file else {
             return Ok(self.clone());
@@ -593,7 +597,7 @@ impl GenerateArgs {
         resolved.prompt = Some(request.prompt);
         resolved.prompt_file = None;
         if let Some(provider) = request.provider {
-            resolved.provider = provider;
+            resolved.provider = Some(provider);
         }
         if let Some(n) = request.n {
             resolved.n = n;
@@ -721,7 +725,7 @@ impl GenerateArgs {
         {
             return Err(AppError::usage(
                 "high_quality_confirmation_required",
-                high_quality_confirmation_message(self.provider),
+                high_quality_confirmation_message(self.selected_provider()),
             ));
         }
         Ok(())
@@ -729,7 +733,7 @@ impl GenerateArgs {
 }
 
 fn high_quality_confirmation_message(provider: Provider) -> String {
-    let provider_note = match provider {
+    match provider {
         Provider::Api => {
             let preview = crate::cost::preflight_preview(
                 crate::cost::CostTransport::Live,
@@ -741,22 +745,16 @@ fn high_quality_confirmation_message(provider: Provider) -> String {
             );
             match preview.estimated_output_usd {
                 Some(estimate) => format!(
-                    "For a typical 1024x1024 image, the known output-only estimate is about {estimate}; total cost is unknown because input charges are excluded."
+                    "--quality high|xhigh|max requires --confirm-high-quality. For a typical 1024x1024 image, the known output-only estimate is about {estimate}; total cost is unknown because input charges are excluded. Actual cost varies with resolution and image-output tokens."
                 ),
                 None => format!(
-                    "A deterministic output-only estimate is unavailable for {}; actual token usage determines the output cost.",
+                    "--quality high|xhigh|max requires --confirm-high-quality. A deterministic output-only estimate is unavailable for {}; actual token usage determines the output cost.",
                     crate::MODEL
                 ),
             }
         }
-        Provider::Codex => {
-            "Codex subscription usage and limits are account-dependent; the CLI cannot verify a dollar estimate locally."
-                .to_owned()
-        }
-    };
-    format!(
-        "--quality high|xhigh|max requires --confirm-high-quality. {provider_note} Actual cost varies with resolution and image-output tokens."
-    )
+        Provider::Codex => "--quality high|xhigh|max requires --confirm-high-quality. Codex subscription usage and limits are account-dependent; the CLI cannot verify a dollar estimate locally.".to_owned(),
+    }
 }
 
 fn read_prompt_file(path: &Path) -> Result<String, AppError> {
@@ -894,6 +892,14 @@ mod tests {
     }
 
     #[test]
+    fn codex_quality_confirmation_uses_account_dependent_usage_warning() {
+        let warning = high_quality_confirmation_message(Provider::Codex);
+        assert!(warning.contains("subscription usage and limits are account-dependent"));
+        assert!(warning.contains("cannot verify a dollar estimate locally"));
+        assert!(!warning.contains("Actual cost"));
+    }
+
+    #[test]
     fn xhigh_and_max_quality_require_explicit_confirmation() {
         for value in ["xhigh", "max"] {
             let cli = Cli::try_parse_from([
@@ -916,7 +922,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_generation_to_low_quality_png_at_1024_square() {
+    fn defaults_generation_to_codex_low_quality_png_at_1024_square() {
         let cli = Cli::try_parse_from(["codex-image", "generate", "--prompt", "test"]).unwrap();
         let Command::Generate(args) = cli.command else {
             panic!("expected generate command");
@@ -924,5 +930,7 @@ mod tests {
         assert_eq!(args.format, OutputFormat::Png);
         assert_eq!(args.size, "1024x1024");
         assert_eq!(args.quality, Quality::Low);
+        assert_eq!(args.provider, None);
+        assert_eq!(args.selected_provider(), Provider::Codex);
     }
 }

@@ -29,7 +29,7 @@ pub fn model_capabilities() -> Vec<ModelCapability> {
     vec![
         ModelCapability {
             model: MODEL,
-            default_for: vec!["generate", "run direct"],
+            default_for: vec!["generate --provider api", "run direct"],
             supported_endpoints: vec!["/v1/images/generations"],
             unsupported_endpoints: vec!["Batch"],
             supported_quality: vec!["auto", "low", "medium", "high", "xhigh", "max"],
@@ -103,7 +103,7 @@ pub fn executable() -> String {
 }
 
 pub fn validate(args: &GenerateArgs) -> Result<(), AppError> {
-    if args.provider == Provider::Codex
+    if args.selected_provider() == Provider::Codex
         && (args.n != 1
             || args.format != OutputFormat::Png
             || matches!(args.quality, Quality::XHigh | Quality::Max)

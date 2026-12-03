@@ -11,7 +11,7 @@
   <main id="main"><section class="page-hero"><div class="container"><p class="eyebrow">🧭 Practical workflows</p><h1>Choose the workflow that fits the job.</h1><p>Fast synchronous generation for a few images. Durable Batch jobs for asynchronous work. Manifest runs when the list gets serious.</p></div></section>
   <section class="section"><div class="container">
     <div class="grid-3">
-      <article class="card accent"><span class="icon" aria-hidden="true">⌘</span><h3>One or two images</h3><p>Use <code>generate</code>. Dry-run, reserve safely, make one request, parse the report.</p><p><a href="get-started.html">Start here →</a></p></article>
+      <article class="card accent"><span class="icon" aria-hidden="true">⌘</span><h3>One image by default</h3><p>Use <code>generate</code>. Dry-run, reserve safely, make one request, and parse the report. Opt into the API for multiple images.</p><p><a href="get-started.html">Start here →</a></p></article>
       <article class="card warning"><span class="icon" aria-hidden="true">⏳</span><h3>Asynchronous work</h3><p>Use <code>batch submit</code>, persist the job file, then status, retrieve, cancel, or recover.</p><p><a href="#batch">Read the Batch guide →</a></p></article>
       <article class="card safe"><span class="icon" aria-hidden="true">🧭</span><h3>Large asset sets</h3><p>Use <code>run plan</code> and approve the exact digest before direct or Batch execution.</p><p><a href="#runs">Read the run guide →</a></p></article>
     </div>
@@ -54,7 +54,7 @@ codex-image run batch \
   --shard-size 8 --wait --json</code></pre><p>Do not edit the manifest or run file after approval. Resume durable state; never resubmit assets marked in-flight or outcome-unknown.</p></div>
     </section>
 
-    <section class="section compact" aria-labelledby="decision-title"><div class="section-head"><p class="eyebrow" style="color: var(--cyan);">When something goes wrong</p><h2 id="decision-title">Read first. Retry second.</h2></div><div class="callout danger"><span aria-hidden="true">🧭</span><div><strong>Use the exit-code map</strong><p>Codes 5–7 can follow a billable POST and are never automatic-retry safe. Codes 8–10 describe read-only Batch observation or terminal state. <a href="reference.html#exit-codes">See the concise exit-code reference →</a></p></div></div></section>
+    <section class="section compact" aria-labelledby="decision-title"><div class="section-head"><p class="eyebrow" style="color: var(--cyan);">When something goes wrong</p><h2 id="decision-title">Read first. Retry second.</h2></div><div class="callout danger"><span aria-hidden="true">🧭</span><div><strong>Use the exit-code map</strong><p>Codes 5–7 may follow an operation that completed or consumed usage and are never automatic-retry safe. API POSTs may be billed. Codes 8–10 describe read-only Batch observation or terminal state. <a href="reference.html#exit-codes">See the concise exit-code reference →</a></p></div></div></section>
   </div></section></main>
   <footer class="footer"><div class="container footer-inner"><p>Durable state makes the next action explicit.</p><div class="link-row"><a href="reference.html">Reference</a><a href="project.html">Project</a></div></div></footer><script src="script.js"></script>
 </body>

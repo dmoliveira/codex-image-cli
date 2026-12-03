@@ -762,7 +762,7 @@ mod tests {
     fn request_uses_current_direct_model_and_omits_empty_compression() {
         let args = GenerateArgs {
             request_file: None,
-            provider: crate::cli::Provider::Api,
+            provider: Some(crate::cli::Provider::Api),
             prompt: Some("test".to_owned()),
             prompt_file: None,
             n: 1,

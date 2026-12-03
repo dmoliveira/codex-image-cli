@@ -1009,7 +1009,7 @@ fn plan_for_existing_digest(plan: &ExecutionPlan, stored_digest: Option<&str>) -
 fn generation_args_for_plan(common: &RunCommonArgs, asset: &ManifestAsset) -> GenerateArgs {
     GenerateArgs {
         request_file: None,
-        provider: crate::cli::Provider::Api,
+        provider: Some(crate::cli::Provider::Api),
         prompt: Some(asset.prompt.clone()),
         prompt_file: None,
         n: 1,

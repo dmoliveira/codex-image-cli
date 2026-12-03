@@ -11,7 +11,7 @@ jobs remain supported for recovery.
 
 - A ChatGPT/Codex subscription and API billing are separate. Key presence does **not** prove entitlement, billing, organization verification, or model access.
 - Never put keys in flags, prompts, files committed to git, URLs, process output, or chat logs.
-- Never retry exit codes `5`, `6`, or `7` automatically: the POST may have been billed even when no usable output arrived.
+- Never retry exit codes `5`, `6`, or `7` automatically: the operation may have completed or consumed API/subscription usage even when no usable output arrived.
 - This CLI has no interactive mode. Provide every input through flags, an existing UTF-8 prompt file, and environment variables.
 
 ## Agent-first workflow
@@ -32,7 +32,7 @@ codex-image generate \
   --dry-run \
   --json
 
-# Generate through the direct Image API after the dry run is correct.
+# Generate through the authenticated Codex CLI subscription by default.
 codex-image generate \
   --prompt "<prompt>" \
   --output-dir ./artifacts/design \
@@ -41,7 +41,7 @@ codex-image generate \
   --json
 ```
 
-Use `--provider codex` for the authenticated Codex subscription, or omit it for the direct Image API and set `OPENAI_API_KEY` explicitly. Prefer `--request-file FILE` for typed generation parameters; keep endpoint and overwrite approvals on CLI flags. Use `batch recover` for explicit reconciliation of unknown Batch POST outcomes; it never retries an unknown POST and may create once only from a confirmed uploaded-input state.
+Omitting `--provider` uses the authenticated Codex CLI and does not fall back to API billing. Use `--provider api` only to explicitly select direct Image API usage with `OPENAI_API_KEY`. Codex subscription usage and limits depend on the account and are not guaranteed to be unlimited or free. Batch submission and manifest runs remain API-only; Batch requires `--provider api`, and manifest runs require an exact plan approval. Prefer `--request-file FILE` for typed generation parameters; keep endpoint and overwrite approvals as separate CLI flags. Use `batch recover` for explicit reconciliation of unknown Batch POST outcomes; it never retries an unknown POST and may create once only from a confirmed uploaded-input state.
 
 Create `--output-dir` explicitly. It must exist and contain no symlinked path components. Use `--name` only for a single image; use `--prefix` for deterministic multi-image names. Parse `retained_artifacts` and `possibly_modified_paths` before taking any cleanup action; the CLI deliberately avoids unsafe automatic deletion in a concurrently writable directory.
 

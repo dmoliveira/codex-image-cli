@@ -11,30 +11,29 @@ codex-image doctor --json
 
 `doctor` checks the local Codex executable/login status and API-key presence without generating an image. Its login/key results are non-authoritative and do not verify entitlement, billing, or model access.
 
-The default API model is `gpt-image-2.6-flare` for direct generation. Batch
-submission uses `gpt-image-2.5-flare`, because GPT Image 2.6 does not support
-Batch. `ai-help --json` reports the model/operation matrix; reports and durable
-Batch jobs include the model actually used. Older `gpt-image-2` Batch jobs remain
-recoverable.
+Direct API generation uses `gpt-image-2.6-flare`. Batch submission uses
+`gpt-image-2.5-flare`, because GPT Image 2.6 does not support Batch. Default
+Codex generation does not claim a model ID. `ai-help --json` reports the
+model/operation matrix; reports and durable Batch jobs include the model
+actually used. Older `gpt-image-2` Batch jobs remain recoverable.
 
 ## Safe execution recipe
 
 1. Create a project-owned, non-symlinked directory such as `artifacts/design`.
 2. Choose a safe output stem: ASCII letters/digits, then letters/digits/`_`/`-`, 1–80 characters.
-3. Run `generate --dry-run --json` and parse its one JSON object. The default provider is the direct Image API; use `--provider codex` only when deliberately selecting the local subscription path.
+3. Run `generate --dry-run --json` and parse its one JSON object. The default provider is the authenticated Codex CLI subscription. Add `--provider api` only when deliberately selecting separately billed direct API usage.
 4. Invoke `generate --json` once, or use the explicit Batch lifecycle for asynchronous work.
-5. Parse `ok`, `status`, `exit_code`, `outputs`, `retained_artifacts`, `possibly_modified_paths`, `cost_preview`, and Batch `request_counts` when present.
-6. Never auto-retry codes 5–7. Surface the API request ID and path list to the caller instead.
+5. Parse `ok`, `status`, `exit_code`, `outputs`, `retained_artifacts`, `possibly_modified_paths`, `cost_preview` when present, and Batch `request_counts`. Codex subscription usage is account-dependent; no `cost_preview` is reported for Codex and its absence does not mean zero usage.
+6. Never auto-retry codes 5–7. Surface the provider/request ID when present and path list to the caller instead.
 
-The API provider defaults to a cost-conscious `1024x1024` PNG at `low` quality. Choose `--size auto` or a larger size explicitly when the request needs it.
+Generation defaults to one `1024x1024` PNG at `low` quality. Codex treats size and quality as best-effort hints; the API provider supports the documented parameters when explicitly selected.
 
-For typed callers, prefer a version 1 `--request-file` JSON request. Keep output naming and security approvals as separate CLI flags.
+For typed callers, prefer a version 1 `--request-file` JSON request. Omit its `provider` for Codex; set `"provider": "api"` in the file to opt into API billing. Keep output naming and security approvals as separate CLI flags.
 
 ```bash
 mkdir -p artifacts/design
 
 codex-image generate \
-  --provider api \
   --prompt "Minimal editorial hero illustration: a robot gardener tending a rust-colored flower" \
   --output-dir artifacts/design \
   --prefix robot-garden \
@@ -45,7 +44,6 @@ codex-image generate \
   --json
 
 codex-image generate \
-  --provider api \
   --prompt "Minimal editorial hero illustration: a robot gardener tending a rust-colored flower" \
   --output-dir artifacts/design \
   --prefix robot-garden \
@@ -55,17 +53,19 @@ codex-image generate \
   --json
 ```
 
-The dry-run report contains a non-binding `cost_preview`. Current GPT Image
-2.6/2.5 models are token-priced, and this CLI does not predict their output
+The direct API dry-run report contains a non-binding `cost_preview`. Codex
+reports omit it because subscription usage is account-dependent; absence does
+not mean zero usage or unlimited entitlement. GPT Image 2.6/2.5 API models are
+token-priced, and this CLI does not predict their output
 tokens, so their preview is `unavailable`—unknown, not zero. The older
 `gpt-image-2` per-image table is retained only for historical compatibility.
 Where an estimate is available it is output-only:
 `scope: "output_only"`, `total_cost_status: "unknown"`, and `excluded_charges`
 identify charges that are not guessed locally. Custom origins are also
-intentionally unpriced. Dry-run validates endpoint policy and output collisions
-without creating files or reading a key; high, xhigh, and max quality can be
-planned without confirmation, while billable requests using them require
-`--confirm-high-quality`.
+intentionally unpriced. Dry-run validates output collisions without creating
+files or reading a key; API dry-run also validates endpoint policy. High, xhigh,
+and max quality can be planned without confirmation, while non-dry-run
+generation using them requires `--confirm-high-quality`.
 
 For asynchronous API work, persist the job file and never resubmit after an unknown POST outcome:
 
@@ -137,12 +137,12 @@ new plan and use a new run file for any unstarted work.
   grant the scope or use an authorized key, then start a fresh explicit job.
 - **Explicit reconciliation:** use `batch recover` with a manually verified `--input-file-id` or `--batch-id` for unknown POST outcomes. It never retries the unknown POST, and may issue one new creation POST only from the confirmed `input_uploaded` state.
 - **Endpoint trust:** repeat exact custom-origin or loopback approval flags on each Batch operation; never treat an editable job file as credential-destination approval.
-- **No unsafe cleanup:** synchronous `generate` reserves private stages before its billable POST, so a known non-overwrite collision yields code 3 and no request. Batch output collisions are checked during retrieval, after remote Batch work may already have been billed; atomic no-clobber publication still protects competing writers.
+- **No unsafe cleanup:** synchronous `generate` reserves private stages before invoking the provider, so a known non-overwrite collision yields code 3 and no generation operation. Batch output collisions are checked during retrieval, after remote Batch work may already have been billed; atomic no-clobber publication still protects competing writers.
 - **No silent partial success:** every returned image must decode and match the requested PNG/JPEG/WebP container before publishing. Multi-file publishing cannot be atomically visible as a set, so an error reports possibly modified/retained paths instead of claiming success or deleting a concurrent replacement.
-- **Provider choice:** the default selects API billing through `OPENAI_API_KEY`; `--provider codex` explicitly selects the authenticated Codex CLI subscription.
-- **Quality gate:** `low` is the default; `--quality high`, `xhigh`, or `max` requires `--confirm-high-quality` after reviewing the cost warning.
+- **Provider choice:** default `generate` uses the authenticated Codex CLI and does not fall back to API billing. `--provider api` explicitly selects direct API usage through `OPENAI_API_KEY`. Batch submission and manifest `run direct`/`run batch` are API-only; Batch submission requires `--provider api`, and manifest runs require exact plan approval.
+- **Quality gate:** `low` is the default; `--quality high`, `xhigh`, or `max` requires `--confirm-high-quality` after reviewing the provider-specific usage/cost warning.
 - **Cost accounting:** `cost` reads only the local append-only ledger; missing token usage and custom origins are unpriced, `estimate_coverage: "partial"` means the displayed amount is not complete, and unknown outcomes are never treated as zero or auto-retried.
-- **Preflight cost:** `cost_preview` is a planning estimate, not an authoritative bill or spending cap. Keep it separate from usage-derived `cost` totals and do not infer zero from an unavailable preview.
+- **Preflight cost:** `cost_preview` appears for direct API operations only. It is a planning estimate, not an authoritative bill or spending cap. Codex omits it because subscription usage is account-dependent; omission does not imply zero usage. Keep previews separate from usage-derived `cost` totals and do not infer zero from an unavailable API preview.
 - **Large runs:** plan and approve a manifest digest; never edit a manifest or run file after approval, and never resubmit assets marked in-flight or outcome-unknown.
 
 See [API contract](API-CONTRACT.md) for schemas and exit-code semantics.
