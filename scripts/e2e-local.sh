@@ -73,5 +73,5 @@ assert event == {
     "image_count": 1,
 }, event
 assert "local-e2e-key" not in log
-print("E2E PASS: one local request, valid PNG, JSON contract, closed stdin, no key logged")
+print("E2E PASS: one local request, fully decoded PNG, JSON contract, closed stdin, no key logged")
 PY

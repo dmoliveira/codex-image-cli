@@ -152,7 +152,7 @@ The direct API uses separate documented model IDs because the latest model does 
 | `output_compression` | 0–100, only JPEG/WebP |
 | `moderation` | `auto`, `low` |
 
-Responses must contain exactly `n` `data[].b64_json` values. The CLI limits a decoded image to 32 MiB and verifies the requested container signature (PNG, JPEG, or WebP) before writing.
+Responses must contain exactly `n` `data[].b64_json` values. The CLI limits each encoded image to 32 MiB, requires the requested PNG/JPEG/WebP container, and fully decodes every image before writing. Images are limited to 3,840 pixels per edge and 8,294,400 pixels total; the decoder also receives a best-effort 128 MiB allocation limit. Invalid or truncated image data is reported as `corrupt_image`, and oversized dimensions as `image_dimensions_too_large`; neither is published.
 
 ## Manifest input
 
