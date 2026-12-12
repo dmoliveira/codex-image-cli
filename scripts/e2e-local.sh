@@ -35,7 +35,7 @@ port=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["port"])
 mkdir -p "$OUTPUT_DIR"
 
 key_env="OPENAI_""API_KEY"
-env "$key_env=local-e2e-key" \
+env "$key_env=local-e2e-key" XDG_STATE_HOME="$RUN_DIR/state" \
   cargo run --quiet -- \
     generate \
     --provider api \

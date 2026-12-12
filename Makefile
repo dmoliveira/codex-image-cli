@@ -19,8 +19,8 @@ build: ## Build a release binary.
 
 docs-check: ## Check internal Markdown links and helper scripts.
 	python3 scripts/check_links.py
-	python3 -m py_compile scripts/mock_openai_image_api.py scripts/mock_openai_batch_api.py scripts/check_links.py scripts/check_website.py
-	bash -n scripts/e2e-local.sh scripts/e2e-batch-local.sh scripts/live-image-smoke.sh
+	python3 -m py_compile scripts/*.py
+	@for script in scripts/*.sh; do bash -n "$$script" || exit 1; done
 
 website-check: ## Validate the static GitHub Pages website without network access.
 	python3 scripts/check_website.py
@@ -51,5 +51,5 @@ e2e-batch: ## Run the offline tmux fake-Batch lifecycle certification.
 	./scripts/e2e-batch-local.sh
 
 live-image-test: ## Generate and fully validate one real, billable API image (requires OPENAI_API_KEY).
-	$(MAKE) build
+	env -u OPENAI_API_KEY $(MAKE) build
 	./scripts/live-image-smoke.sh target/release/codex-image

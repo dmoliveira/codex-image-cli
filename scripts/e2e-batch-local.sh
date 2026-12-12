@@ -41,6 +41,7 @@ done
 
 port="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["port"])' "$READY_FILE")"
 key_env="OPENAI_""API_KEY"
+export XDG_STATE_HOME="$RUN_DIR/state"
 
 env "$key_env=local-batch-e2e-key" \
   cargo run --quiet -- \

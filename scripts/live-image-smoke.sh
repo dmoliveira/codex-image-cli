@@ -41,16 +41,15 @@ set +e
   2> "$STDERR_FILE"
 status=$?
 set -e
+unset OPENAI_API_KEY
 
 if [[ "$status" -ne 0 ]]; then
-  if [[ -s "$REPORT_FILE" ]]; then
-    cat "$REPORT_FILE"
-  fi
   echo "Live image request failed with exit code $status; it was not retried." >&2
   exit "$status"
 fi
 
-python3 - "$REPORT_FILE" "$OUTPUT_DIR/live-smoke.png" <<'PY'
+# Isolated mode ignores PYTHONOPTIMIZE so validation cannot be disabled by the environment.
+python3 -I - "$REPORT_FILE" "$OUTPUT_DIR/live-smoke.png" <<'PY'
 import hashlib
 import json
 import pathlib
@@ -60,19 +59,20 @@ import zlib
 
 report_path, image_path = map(pathlib.Path, sys.argv[1:])
 report = json.loads(report_path.read_text(encoding="utf-8"))
-assert report["ok"] is True and report["status"] == "success", report
+assert report["ok"] is True and report["status"] == "success" and report["exit_code"] == 0
 request = report["request"]
-assert request["attempted"] is True, report
-assert request["image_count"] == 1, report
-assert request["model"] == "gpt-image-2.6-flare", report
-assert request["provider"] == "api", report
-assert report["http"]["status"] == 200, report
-assert report["outputs"] == [str(image_path)], report
-assert report["retained_artifacts"] == [], report
-assert report["possibly_modified_paths"] == [], report
+assert request["attempted"] is True
+assert request["image_count"] == 1
+assert request["model"] == "gpt-image-2.6-flare"
+assert request["provider"] == "api"
+assert report["http"]["status"] == 200
+assert report["outputs"] == [str(image_path)]
+assert report["retained_artifacts"] == []
+assert report["possibly_modified_paths"] == []
 assert image_path.is_file() and not image_path.is_symlink()
 
-data = image_path.read_bytes()
+with image_path.open("rb") as image:
+    data = image.read(32 * 1024 * 1024 + 1)
 assert 0 < len(data) <= 32 * 1024 * 1024, len(data)
 assert data.startswith(b"\x89PNG\r\n\x1a\n"), "output is not a PNG"
 
@@ -105,7 +105,11 @@ while offset < len(data):
 
 assert seen_iend and offset == len(data), "missing PNG end chunk or trailing bytes"
 assert (width, height) == (1024, 1024), (width, height)
-assert width <= 3840 and height <= 3840 and width * height <= 8_294_400
-assert zlib.decompress(idat), "PNG contains no decoded image data"
+# At most 16-bit RGBA plus filter bytes for all seven Adam7 passes.
+max_bytes = width * height * 8 + 2 * height
+stream = zlib.decompressobj()
+pixels = stream.decompress(idat, max_bytes + 1)
+assert 0 < len(pixels) <= max_bytes, "invalid PNG pixel stream size"
+assert stream.eof and not stream.unused_data, "incomplete or trailing PNG stream"
 print(f"LIVE IMAGE PASS: OpenAI API returned and fully decoded {width}x{height} PNG ({len(data)} bytes, sha256={hashlib.sha256(data).hexdigest()})")
 PY

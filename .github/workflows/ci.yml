@@ -17,6 +17,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal
       - name: Format
@@ -26,11 +28,7 @@ jobs:
       - name: Test
         run: cargo +stable test --all-targets --no-fail-fast
       - name: Check docs and helper scripts
-        run: |
-          python3 scripts/check_links.py
-          python3 scripts/check_website.py
-          python3 -m py_compile scripts/mock_openai_image_api.py scripts/mock_openai_batch_api.py scripts/check_links.py scripts/check_website.py
-          bash -n scripts/e2e-local.sh scripts/e2e-batch-local.sh scripts/live-image-smoke.sh
+        run: make docs-check website-check
       - name: Build release binary
         run: cargo +stable build --release --locked
       - name: Install and update smoke test
@@ -43,12 +41,15 @@ jobs:
 
   live-image:
     name: live-image
+    needs: test
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: live-image-generation
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       - name: Install stable Rust
         run: rustup toolchain install stable --profile minimal
       - name: Build release binary

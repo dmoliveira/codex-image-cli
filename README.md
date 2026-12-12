@@ -345,10 +345,12 @@ For codes 5–7, do not retry; inspect the reported provider and any `possibly_m
 make help
 make check
 make e2e
-make live-image-test
+make e2e-batch
 ```
 
-`make e2e` starts a local fake Image API in a detached `tmux` session, closes stdin, generates a PNG through the real binary, validates the image/JSON, asserts one request, verifies the test key was not logged, and cleans up. The required `live-image` pull-request check separately makes one real, low-quality API request and fully decodes the returned PNG. It uses a key stored in the approval-protected `live-image-generation` GitHub Environment and incurs API billing. `make live-image-test` runs the same check locally; it is deliberately excluded from `make check` because it is billable.
+The E2E checks run local fake Image and Batch APIs in detached `tmux` sessions. They use the real CLI with closed stdin and temporary cost ledgers.
+
+**Billable check:** After Linux and macOS tests pass, the required `live-image` pull-request check waits for approval in the `live-image-generation` GitHub environment. It uses that environment's `OPENAI_API_KEY` to request one low-quality 1024×1024 PNG and verify it. To run it separately on your machine, use `make live-image-test`. Each invocation can incur a new charge.
 
 ## Support this project 💛
 
