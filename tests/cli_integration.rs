@@ -1003,8 +1003,10 @@ if [ "$1" = "exec" ]; then
   path=$(printf '%s\n' "$request" | sed -n 's/.*"artifact_path":"\([^"]*\)".*/\1/p')
   if [ -z "$path" ]; then exit 3; fi
   if [ -n "${OPENAI_API_KEY:-}" ]; then exit 4; fi
-  cp "$FAKE_CODEX_IMAGE" "$path"
-  exit 0
+  if [ "${FAKE_CODEX_MODE:-success}" = "symlink" ]; then
+    exec ln -s "$FAKE_CODEX_IMAGE" "$path"
+  fi
+  exec cp "$FAKE_CODEX_IMAGE" "$path"
 fi
 exit 2
 "##,
@@ -1064,6 +1066,44 @@ fn codex_provider_uses_fake_structured_request_without_api_key() {
     assert_eq!(request["prompt"], "quoted \"prompt\"\n日本語");
     assert_eq!(request["size"], "1024x1024");
     assert_eq!(request["quality"], "high");
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_rejects_symlinks_and_oversized_artifacts_before_publication() {
+    for (mode, code) in [
+        ("symlink", "codex_image_missing"),
+        ("oversized", "image_too_large"),
+    ] {
+        let workspace = safe_tempdir();
+        let fixture = workspace.path().join("fixture.png");
+        if mode == "symlink" {
+            fs::write(&fixture, STANDARD.decode(PNG_BASE64).unwrap()).unwrap();
+        } else {
+            fs::File::create(&fixture)
+                .unwrap()
+                .set_len(32 * 1024 * 1024 + 1)
+                .unwrap();
+        }
+        let output = command()
+            .env("TMPDIR", workspace.path())
+            .env("CODEX_CLI_PATH", fake_codex_script(workspace.path()))
+            .env("FAKE_CODEX_MODE", mode)
+            .env("FAKE_CODEX_IMAGE", &fixture)
+            .env("FAKE_CODEX_REQUEST", workspace.path().join("request.txt"))
+            .args(["generate", "--prompt", "test", "--name", "fox", "--json"])
+            .arg("--output-dir")
+            .arg(workspace.path())
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(6), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["error"]["code"], code);
+        assert_eq!(report["error"]["automatic_retry_safe"], false);
+        assert_eq!(report["request"]["attempted"], true);
+        assert!(!workspace.path().join("fox.png").exists());
+    }
 }
 
 #[test]

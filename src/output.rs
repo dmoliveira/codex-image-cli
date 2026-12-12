@@ -1661,10 +1661,11 @@ mod secure {
     }
 
     fn open_file_component(parent: &File, name: &std::ffi::OsStr) -> rustix::io::Result<File> {
+        // A FIFO must not block the open before we can check the file type.
         let fd = openat(
             parent,
             name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
             Mode::empty(),
         )?;
         Ok(fd.into())
