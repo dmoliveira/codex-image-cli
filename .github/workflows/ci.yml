@@ -38,23 +38,3 @@ jobs:
         run: |
           make e2e
           make e2e-batch
-
-  live-image:
-    name: live-image
-    needs: test
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    environment: live-image-generation
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-      - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal
-      - name: Build release binary
-        run: cargo +stable build --release --locked
-      - name: Generate one real image and verify complete decoding
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-        run: ./scripts/live-image-smoke.sh target/release/codex-image

@@ -1,6 +1,6 @@
 .DEFAULT_GOAL := help
 
-.PHONY: help fmt lint test build check install install-check update e2e e2e-batch live-image-test docs-check website-check
+.PHONY: help fmt lint test build check install install-check update e2e e2e-batch docs-check website-check
 
 help: ## Show available development commands.
 	@awk 'BEGIN {FS = ":.*##"}; /^[a-zA-Z0-9_-]+:.*##/ {printf "\033[36m%-14s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -49,7 +49,3 @@ e2e: ## Run the offline tmux fake-API end-to-end certification.
 
 e2e-batch: ## Run the offline tmux fake-Batch lifecycle certification.
 	./scripts/e2e-batch-local.sh
-
-live-image-test: ## Generate and fully validate one real, billable API image (requires OPENAI_API_KEY).
-	env -u OPENAI_API_KEY $(MAKE) build
-	./scripts/live-image-smoke.sh target/release/codex-image

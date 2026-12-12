@@ -25,7 +25,7 @@ AI tools such as OpenCode need a small, predictable image command—not a browse
 - 🔒 **Subscription-first generation**: authenticated Codex CLI by default; direct Image API only with `--provider api`
 - ⏳ **Durable Batch lifecycle**: submit, inspect, retrieve, and cancel bounded API jobs without hidden retries
 - 🧭 **Manifest runs**: plan, resume, shard, and execute large asset sets with bounded direct concurrency or durable Batch children
-- 🧪 **Layered validation**: unit tests and fake-API offline E2E, plus a required live API image-generation check on pull requests
+- 🧪 **Offline validation**: `--dry-run`, unit tests, and local Image and Batch API fixtures for end-to-end checks
 
 ## Important account reality ⚠️
 
@@ -348,9 +348,7 @@ make e2e
 make e2e-batch
 ```
 
-The E2E checks run local fake Image and Batch APIs in detached `tmux` sessions. They use the real CLI with closed stdin and temporary cost ledgers.
-
-**Billable check:** After Linux and macOS tests pass, the required `live-image` pull-request check waits for approval in the `live-image-generation` GitHub environment. It uses that environment's `OPENAI_API_KEY` to request one low-quality 1024×1024 PNG and verify it. To run it separately on your machine, use `make live-image-test`. Each invocation can incur a new charge.
+The E2E checks run local fake Image and Batch APIs in detached `tmux` sessions. They use the real CLI with closed stdin and temporary cost ledgers. Local and CI tests require no provider credentials and incur no image-generation charges.
 
 ## Support this project 💛
 
