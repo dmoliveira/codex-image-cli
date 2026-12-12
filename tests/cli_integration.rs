@@ -16,12 +16,13 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::ffi::OsStringExt;
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 const PNG_BASE64: &str =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLxOQAAAABJRU5ErkJggg==";
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGMwaPj/HwAFQgKv8Qz/1QAAAABJRU5ErkJggg==";
 
 #[derive(Serialize)]
 struct LegacyRunPlanPayload<'a> {
@@ -1002,8 +1003,10 @@ if [ "$1" = "exec" ]; then
   path=$(printf '%s\n' "$request" | sed -n 's/.*"artifact_path":"\([^"]*\)".*/\1/p')
   if [ -z "$path" ]; then exit 3; fi
   if [ -n "${OPENAI_API_KEY:-}" ]; then exit 4; fi
-  cp "$FAKE_CODEX_IMAGE" "$path"
-  exit 0
+  if [ "${FAKE_CODEX_MODE:-success}" = "symlink" ]; then
+    exec ln -s "$FAKE_CODEX_IMAGE" "$path"
+  fi
+  exec cp "$FAKE_CODEX_IMAGE" "$path"
 fi
 exit 2
 "##,
@@ -1020,7 +1023,8 @@ exit 2
 fn codex_provider_uses_fake_structured_request_without_api_key() {
     let fixture_dir = safe_tempdir();
     let fixture = fixture_dir.path().join("fixture.png");
-    fs::write(&fixture, b"\x89PNG\r\n\x1a\nfixture").unwrap();
+    let fixture_image = STANDARD.decode(PNG_BASE64).unwrap();
+    fs::write(&fixture, &fixture_image).unwrap();
     let request_log = fixture_dir.path().join("request.txt");
     let codex = fake_codex_script(fixture_dir.path());
     let output_dir = safe_tempdir();
@@ -1055,13 +1059,51 @@ fn codex_provider_uses_fake_structured_request_without_api_key() {
     assert!(report["http"].get("status").is_none());
     assert_eq!(
         fs::read(output_dir.path().join("fox.png")).unwrap(),
-        b"\x89PNG\r\n\x1a\nfixture"
+        fixture_image
     );
     let instruction = fs::read_to_string(request_log).unwrap();
     let request: Value = serde_json::from_str(instruction.lines().last().unwrap()).unwrap();
     assert_eq!(request["prompt"], "quoted \"prompt\"\n日本語");
     assert_eq!(request["size"], "1024x1024");
     assert_eq!(request["quality"], "high");
+}
+
+#[cfg(unix)]
+#[test]
+fn codex_rejects_symlinks_and_oversized_artifacts_before_publication() {
+    for (mode, code) in [
+        ("symlink", "codex_image_missing"),
+        ("oversized", "image_too_large"),
+    ] {
+        let workspace = safe_tempdir();
+        let fixture = workspace.path().join("fixture.png");
+        if mode == "symlink" {
+            fs::write(&fixture, STANDARD.decode(PNG_BASE64).unwrap()).unwrap();
+        } else {
+            fs::File::create(&fixture)
+                .unwrap()
+                .set_len(32 * 1024 * 1024 + 1)
+                .unwrap();
+        }
+        let output = command()
+            .env("TMPDIR", workspace.path())
+            .env("CODEX_CLI_PATH", fake_codex_script(workspace.path()))
+            .env("FAKE_CODEX_MODE", mode)
+            .env("FAKE_CODEX_IMAGE", &fixture)
+            .env("FAKE_CODEX_REQUEST", workspace.path().join("request.txt"))
+            .args(["generate", "--prompt", "test", "--name", "fox", "--json"])
+            .arg("--output-dir")
+            .arg(workspace.path())
+            .output()
+            .unwrap();
+
+        assert_eq!(output.status.code(), Some(6), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["error"]["code"], code);
+        assert_eq!(report["error"]["automatic_retry_safe"], false);
+        assert_eq!(report["request"]["attempted"], true);
+        assert!(!workspace.path().join("fox.png").exists());
+    }
 }
 
 #[test]
@@ -1235,6 +1277,42 @@ fn generate_writes_a_valid_png_from_a_loopback_mock() {
     assert_eq!(request.request_json["n"], 1);
     assert_eq!(request.request_json["size"], "1024x1024");
     assert_eq!(request.request_json["quality"], "low");
+}
+
+#[test]
+fn generate_rejects_corrupt_png_with_a_valid_signature_before_publishing() {
+    let corrupt_png = STANDARD.encode(b"\x89PNG\r\n\x1a\nnot-a-decodable-image");
+    let body = format!(r#"{{"data":[{{"b64_json":"{corrupt_png}"}}]}}"#);
+    let (url, server) = spawn_server("200 OK", body);
+    let directory = safe_tempdir();
+
+    let output = command()
+        .env("OPENAI_API_KEY", "test-key")
+        .args([
+            "generate",
+            "--provider",
+            "api",
+            "--prompt",
+            "a small fox",
+            "--output-dir",
+            directory.path().to_str().unwrap(),
+            "--name",
+            "corrupt",
+            "--api-base-url",
+            &url,
+            "--allow-insecure-localhost",
+            "--json",
+        ])
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(6), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["error"]["code"], "corrupt_image");
+    assert!(!directory.path().join("corrupt.png").exists());
+    let request = server.join().unwrap();
+    assert!(request.path_is_correct);
+    assert!(request.authorization_was_present);
 }
 
 #[test]

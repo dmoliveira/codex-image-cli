@@ -7,7 +7,10 @@ use std::{
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 
-use crate::report::AppError;
+use crate::{
+    image::{MAX_IMAGE_DIMENSION, MAX_IMAGE_PIXELS},
+    report::AppError,
+};
 
 const MAX_PROMPT_FILE_BYTES: usize = 256 * 1024;
 pub const MAX_BATCH_IMAGES: u8 = 8;
@@ -840,9 +843,9 @@ fn validate_size(size: &str) -> Result<(), AppError> {
         && height > 0
         && width % 16 == 0
         && height % 16 == 0
-        && long_edge <= 3840
+        && long_edge <= MAX_IMAGE_DIMENSION
         && long_edge <= short_edge.saturating_mul(3)
-        && (655_360..=8_294_400).contains(&pixels);
+        && (655_360..=MAX_IMAGE_PIXELS).contains(&pixels);
     if valid {
         Ok(())
     } else {

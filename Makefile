@@ -17,9 +17,10 @@ test: ## Run unit and integration tests with closed stdin.
 build: ## Build a release binary.
 	cargo build --release --locked
 
-docs-check: ## Check internal Markdown links and Python helper syntax.
+docs-check: ## Check internal Markdown links and helper scripts.
 	python3 scripts/check_links.py
-	python3 -m py_compile scripts/mock_openai_image_api.py scripts/mock_openai_batch_api.py scripts/check_links.py scripts/check_website.py
+	python3 -m py_compile scripts/*.py
+	@for script in scripts/*.sh; do bash -n "$$script" || exit 1; done
 
 website-check: ## Validate the static GitHub Pages website without network access.
 	python3 scripts/check_website.py

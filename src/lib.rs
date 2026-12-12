@@ -281,14 +281,20 @@ fn run_generate_inner(
 }
 
 fn generate_with_codex(prompt: &str, args: &GenerateArgs) -> Result<Vec<u8>, AppError> {
-    let temporary_dir = tempfile::Builder::new()
-        .prefix(".codex-image-cli-")
-        .tempdir()
+    // Resolve system aliases such as macOS /var before creating the workspace.
+    // The generated artifact itself must never be resolved through a symlink.
+    let temporary_dir = env::temp_dir()
+        .canonicalize()
+        .and_then(|root| {
+            tempfile::Builder::new()
+                .prefix(".codex-image-cli-")
+                .tempdir_in(root)
+        })
         .map_err(|_| {
             AppError::preflight(
-            "codex_workspace_unavailable",
-            "The Codex provider could not create a private workspace; no generation was attempted.",
-        )
+                "codex_workspace_unavailable",
+                "The Codex provider could not create a private workspace; no generation was attempted.",
+            )
         })?;
     let temporary_path = temporary_dir.path().join("generated.png");
     let request_path = temporary_dir.path().join("request.json");
@@ -389,18 +395,20 @@ fn generate_with_codex(prompt: &str, args: &GenerateArgs) -> Result<Vec<u8>, App
         return Err(error);
     }
     let result = result.expect("checked above");
-    let image = match fs::read(&temporary_path) {
+    let image = match output::read_regular_file(&temporary_path, image::MAX_IMAGE_BYTES) {
         Ok(image) => image,
-        Err(_) => {
-            let mut error = if result.success() {
-                AppError::invalid_response(
-                    "codex_image_missing",
-                    "Codex completed without producing the requested PNG. No usable image was returned; do not retry automatically.",
-                )
-            } else {
+        Err(read_error) => {
+            let mut error = if !result.success() {
                 AppError::indeterminate(
                     "codex_generation_outcome_unknown",
                     "Codex may have generated an image, but the CLI did not produce a readable PNG. Inspect the output directory before retrying.",
+                )
+            } else if read_error.code == "publishing_output_too_large" {
+                image::image_too_large()
+            } else {
+                AppError::invalid_response(
+                    "codex_image_missing",
+                    "Codex completed without a readable, regular PNG file. No usable image was returned; do not retry automatically.",
                 )
             };
             error.set_process_metadata(

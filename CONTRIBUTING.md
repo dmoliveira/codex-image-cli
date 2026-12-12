@@ -7,9 +7,10 @@ Thanks for improving `codex-image`.
 ```bash
 make check
 make e2e
+make e2e-batch
 ```
 
-The E2E harness uses only a local fake endpoint. Never use real API keys in tests, fixtures, screenshots, issues, or commits.
+Local and CI tests use fake providers and loopback endpoints. Keep real API keys out of tests, fixtures, screenshots, issues, and commits.
 
 ## Runtime changes
 
@@ -17,4 +18,4 @@ The E2E harness uses only a local fake endpoint. Never use real API keys in test
 - Keep API keys environment-only and redacted from every report/error path.
 - A generation POST can be billable. Do not add automatic retries without documented, verified server-side idempotency.
 - Add unit/integration coverage for endpoint policy, output handling, and JSON/exit-code behavior when changing them.
-- Run `cargo fmt --all -- --check`, `cargo clippy --all-targets --all-features -- -D warnings`, `cargo test --all-targets`, and `make e2e` before a pull request.
+- Run the local checks above before opening a pull request.

@@ -9,6 +9,8 @@ All notable changes are documented here.
 - Made `low` the explicit preferred quality in agent templates and certified omitted-quality direct and Batch requests.
 - Accepted the documented zero-count `validating` Batch response and persisted the confirmed Batch state instead of incorrectly marking a successful create as unknown.
 - Added a closed-stdin tmux Batch E2E harness covering upload, create, status, retrieval, output validation, and credential-safe request logging.
+- Fully decoded PNG, JPEG, and WebP payloads with bounded dimensions and memory before publication; replaced invalid PNG mocks with valid image fixtures.
+- Bounded Codex artifact reads and rejected symlinks before publication. Offline E2E checks now use temporary cost ledgers.
 - Defaulted image size to a lower-cost `1024x1024` PNG and exposed Batch request counts and retrieval next actions in status reports.
 - Added plan-approved manifest runs with durable direct dispatch state, bounded direct concurrency, resumable Batch shards, and secret-free aggregate reports.
 

@@ -152,7 +152,9 @@ The direct API uses separate documented model IDs because the latest model does 
 | `output_compression` | 0–100, only JPEG/WebP |
 | `moderation` | `auto`, `low` |
 
-Responses must contain exactly `n` `data[].b64_json` values. The CLI limits a decoded image to 32 MiB and verifies the requested container signature (PNG, JPEG, or WebP) before writing.
+API responses must contain exactly `n` `data[].b64_json` values. The 32 MiB per-image limit applies to the image file **after** base64 decoding. Codex must produce a regular, non-symlink PNG within the same limit. Every image must match the requested container and decode before any output is published. Images are limited to 3,840 pixels per edge and 8,294,400 pixels total; the decoder also receives a best-effort 128 MiB allocation limit.
+
+For `generate`, a mismatched container is `image_format_mismatch`, a decoding failure is `corrupt_image`, excessive dimensions are `image_dimensions_too_large`, and an oversized file is `image_too_large`. Batch retrieval reports `batch_image_invalid` for an invalid item and publishes no partial results.
 
 ## Manifest input
 
