@@ -30,7 +30,7 @@
         <div>
           <p class="eyebrow">Terminal-first image generation</p>
           <h1>From prompt to <span>image file.</span></h1>
-          <p>A safe, non-interactive Rust CLI for OpenAI GPT Image 2. One deliberate operation, predictable JSON, durable Batch jobs, and no hidden retries.</p>
+          <p>Plan a GPT Image request from your terminal. Try a preset and copy a dry run to check the command without generating an image.</p>
           <div class="hero-actions">
             <a class="button" href="get-started.html">Get started <span aria-hidden="true">→</span></a>
             <a class="button secondary" href="guides.html#agents">Build with an agent</a>
@@ -38,14 +38,17 @@
         </div>
         <div class="terminal-card" aria-label="Example terminal command and result">
           <div class="terminal-dots" aria-hidden="true"><i></i><i></i><i></i></div>
-          <div><span class="prompt">$</span> mkdir -p artifacts/design</div>
-          <div><span class="prompt">$</span> codex-image generate --dry-run --json \</div>
-          <div>&nbsp;&nbsp;--prompt "a luminous rust fox" \</div>
-          <div>&nbsp;&nbsp;--output-dir artifacts/design \</div>
-          <div>&nbsp;&nbsp;--prefix hero --n 2</div>
-          <br>
-          <div class="success">→ planned: hero-01.png</div>
-          <div class="success">→ planned: hero-02.png</div>
+          <div class="presets" role="group" aria-label="Prompt preset" hidden>
+            <button type="button" data-prefix="prism" aria-pressed="true">Prism</button>
+            <button type="button" data-prefix="coast" aria-pressed="false">Coast</button>
+            <button type="button" data-prefix="forest" aria-pressed="false">Forest</button>
+          </div>
+          <pre aria-live="polite"><code>mkdir -p artifacts/design
+codex-image generate --dry-run --json \
+  --prompt "<span class="sample-prompt">Light through a glass prism, gouache</span>" \
+  --output-dir artifacts/design \
+  --prefix <span class="sample-prefix">prism</span> --n 1</code></pre>
+          <div class="dry-actions">Local validation only<button type="button" hidden aria-live="polite">Copy dry run</button></div>
         </div>
       </div>
     </section>

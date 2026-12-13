@@ -160,6 +160,22 @@ tr:last-child td { border-bottom: 0; }
   background: url("assets/codex-image-cli.webp") center / cover;
 }
 .terminal-dots::after { content: "Dry run"; margin-left: auto; color: #a9bfe2; font-size: .76rem; }
+.hero .terminal-card[data-scene="coast"]::before { background-position: 78% 56%; background-size: 155%; }
+.hero .terminal-card[data-scene="forest"]::before { background-position: 100% 58%; background-size: 180%; filter: hue-rotate(35deg) saturate(.8); }
+.presets:not([hidden]), .dry-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+.terminal-card button { padding: .5rem .8rem; min-height: 40px; color: #dee5fc; border: 1px solid #444e69; border-radius: .6rem; background: #171f36; font: 650 .88rem system-ui,sans-serif; cursor: pointer; }
+.terminal-card button[aria-pressed="true"] { color: #ffcf9e; border-color: #ffbc80; background: #322132; }
+.terminal-card button::before { content: ""; display: inline-block; width: .65rem; height: .65rem; margin-right: .45rem; border-radius: 50%; background: var(--swatch,linear-gradient(135deg,#f99478,#e3bdff)); }
+.presets [data-prefix="coast"] { --swatch: #81dbea; }
+.presets [data-prefix="forest"] { --swatch: #92e3bf; }
+.terminal-card pre, .terminal-card code { color: #d7e3ff; background: none; margin: 0; padding: 0; border: 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.terminal-card pre { margin-block: 1rem; }
+.terminal-card .sample-prompt, .terminal-card .sample-prefix { color: #ffcb97; }
+.dry-actions { justify-content: space-between; color: #9de4cb; font-size: .8rem; border-top: 1px solid #343c57; padding-top: .9rem; }
+.dry-actions button { color: #051526; background: #91e4ec; }
+.dry-actions button::before { display: none; }
+.terminal-card button:hover { border-color: #fff; }
+@media (max-width: 415px) { .presets button { flex: 1; padding: .45rem .25rem; font-size: .8rem; } .presets button::before { display: none; } }
 .nav-links a { display: inline-flex; align-items: center; min-height: 42px; }
 .section .card { border-radius: 1rem; }
 .section .card h3 { letter-spacing: -.025em; }
