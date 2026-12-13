@@ -147,6 +147,30 @@ tr:last-child td { border-bottom: 0; }
   .nav-links a { white-space: nowrap; }
   .terminal-card { max-width: 620px; }
 }
+.hero .hero-grid { grid-template-columns: minmax(0, 1fr) minmax(0, .96fr); gap: 3.5rem; padding-block: clamp(3rem, 6vw, 5.5rem); }
+.hero h1 { font-size: clamp(3rem, 6vw, 5.45rem); text-wrap: balance; letter-spacing: -.06em; }
+.hero h1 span { color: #ffc58b; }
+.hero .eyebrow { letter-spacing: .14em; font-size: .78rem; color: #9feaec; }
+.hero .terminal-card {
+  background: #090f23; overflow: hidden; overflow-wrap: anywhere; border-radius: 1.35rem;
+  box-shadow: 0 24px 64px #070e2166;
+}
+.hero .terminal-card::before {
+  display: block; content: ""; aspect-ratio: 2.3; margin: -1.1rem -1.1rem 1.2rem;
+  background: url("assets/codex-image-cli.webp") center / cover;
+}
+.terminal-dots::after { content: "Dry run"; margin-left: auto; color: #a9bfe2; font-size: .76rem; }
+.nav-links a { display: inline-flex; align-items: center; min-height: 42px; }
+.section .card { border-radius: 1rem; }
+.section .card h3 { letter-spacing: -.025em; }
+.section .card:focus-within { outline: 2px solid var(--ink); outline-offset: 2px; }
+@media (max-width: 880px) {
+  .hero .hero-grid { grid-template-columns: minmax(0,1fr); gap: 2rem; padding-block: 2rem; }
+  .hero h1 { font-size: clamp(2.65rem, 10vw, 4rem); }
+  .hero p { font-size: 1rem; }
+  .hero .terminal-card { font-size: clamp(.68rem, 3.1vw, .84rem); }
+  .hero-actions .button { min-height: 46px; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
 }
